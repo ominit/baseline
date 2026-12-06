@@ -1,9 +1,9 @@
-{localInputs}: {
+{inputs}: {
   imports = [
-    localInputs.treefmt-nix.flakeModule
+    inputs.treefmt-nix.flakeModule
     ./checks.nix
     ./formatters.nix
-    (localInputs.flake-parts.lib.importApply ./rust {inherit localInputs;})
+    (inputs.flake-parts.lib.importApply ./rust {inherit inputs;})
     ({
       flake-parts-lib,
       lib,

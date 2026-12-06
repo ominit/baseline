@@ -2,7 +2,7 @@
   description = "baseline";
 
   outputs = inputs: let
-    flakeModule = inputs.flake-parts.lib.importApply ./modules {localInputs = inputs;};
+    flakeModule = inputs.flake-parts.lib.importApply ./modules {inherit inputs;};
     mkFlake = args: module:
       inputs.flake-parts.lib.mkFlake args {
         imports = [flakeModule module];
@@ -10,7 +10,7 @@
   in
     mkFlake {inherit inputs;} {
       systems = ["x86_64-linux"];
-      imports = [./tests];
+      imports = [./nix/baseline.nix];
       flake = {
         inherit flakeModule;
         lib = {inherit mkFlake;};

@@ -1,5 +1,3 @@
-# Builds a check's dependencies once against stub members, so the result only changes with the
-# manifests and Cargo.lock.
 {
   lib,
   formats,
@@ -8,7 +6,6 @@
   manifest,
 }: let
   memberPaths = manifest.workspace.members;
-  # Stubs use none of their dependencies, so the workspace's unused_dependencies lint would fail them.
   stubManifest = (formats.toml {}).generate "Cargo.toml" (lib.recursiveUpdate manifest {
     workspace.lints.cargo.unused_dependencies = "allow";
   });
@@ -86,8 +83,6 @@ in {
     ${lib.concatMapStrings (member: lib.concatMapStrings (writeStub member) member.stubs) members}
   '';
 
-  # Stubbed members must go, or the real build finds them fresh. Cargo's fine-grain-locking keeps
-  # each package under build/<name>/, the older layout spreads it over .fingerprint/ and deps/.
   removeMembers = targetDir:
     lib.concatMapStrings (member: let
       name = lib.escapeShellArg member.name;
@@ -101,8 +96,6 @@ in {
     members
     + ''
       rm -rf ${targetDir}/*/incremental ${targetDir}/*/examples
-      # Cargo copies only workspace members' binaries and libraries to the top of a profile
-      # directory, so these are all stubs.
       find ${targetDir}/* -mindepth 1 -maxdepth 1 -type f ! -name '.*' -delete
     '';
 

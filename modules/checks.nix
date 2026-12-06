@@ -1,7 +1,7 @@
 {lib, ...}: {
-  perSystem = {self', ...}: {
+  perSystem = {config, ...}: {
     checks =
-      lib.mapAttrs' (name: lib.nameValuePair "package-${name}") self'.packages
-      // lib.mapAttrs' (name: lib.nameValuePair "devShell-${name}") self'.devShells;
+      lib.concatMapAttrs (name: package: {"package-${name}" = package;}) config.packages
+      // lib.concatMapAttrs (name: shell: {"devShell-${name}" = shell;}) config.devShells;
   };
 }

@@ -1,4 +1,4 @@
-{localInputs}: {
+{inputs}: {
   config,
   flake-parts-lib,
   lib,
@@ -53,6 +53,6 @@ in {
       };
     };
 
-    perSystem = import ./per-system.nix {inherit localInputs cfg root;};
+    perSystem = import ./per-system.nix {inherit inputs cfg root;};
   };
 }
