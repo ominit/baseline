@@ -1,0 +1,8 @@
+[package]
+edition.workspace = true
+name = "fixture-lib"
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
