@@ -4,16 +4,14 @@ baseline is an opinionated Nix flake module.
 
 It aims for correct, fast and granular builds that cache well, with as little setup in each project as possible.
 
-## Languages
-
 | Language | Build | Format |
 | -------- | :---: | :----: |
 | Rust     |   ✓   |   ✓    |
-| Nix      |       |   ✓    |
-| TOML     |       |   ✓    |
-| JSON     |       |   ✓    |
-| YAML     |       |   ✓    |
-| just     |       |   ✓    |
+| Nix      |  n/a  |   ✓    |
+| TOML     |  n/a  |   ✓    |
+| JSON     |  n/a  |   ✓    |
+| YAML     |  n/a  |   ✓    |
+| just     |  n/a  |   ✓    |
 
 ## Usage
 
