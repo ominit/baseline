@@ -1,10 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use crate::rng::Rng;
+use std::collections::BTreeMap;
 
 pub struct Workspace {
     pub members: Vec<Member>,
+    pub workspace_deps: BTreeMap<usize, WorkspaceDep>,
+    pub dev: Profile,
+    pub release: Profile,
+    pub config: Config,
+}
+
+pub struct WorkspaceDep {
+    pub default_features: bool,
+    pub features: Vec<usize>,
+}
+
+pub struct Config {
     pub env: Vec<EnvVar>,
+    pub rustflags: Rustflags,
+    pub dev_rustflags: bool,
+    pub release_rustflags: bool,
 }
 
 pub struct EnvVar {
@@ -13,13 +26,63 @@ pub struct EnvVar {
     pub force: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rustflags {
+    None,
+    Build,
+    Target(Platform),
+}
+
+#[derive(Default)]
+pub struct Profile {
+    pub opt_level: Option<&'static str>,
+    pub debug: Option<&'static str>,
+    pub debug_assertions: Option<bool>,
+    pub overflow_checks: Option<bool>,
+    pub lto: Option<&'static str>,
+    pub codegen_units: Option<u32>,
+    pub strip: Option<&'static str>,
+    pub packages: Vec<(Package, Override)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Package {
+    All,
+    Member(usize),
+}
+
+#[derive(Default)]
+pub struct Override {
+    pub debug: Option<&'static str>,
+    pub opt_level: Option<&'static str>,
+    pub debug_assertions: Option<bool>,
+    pub overflow_checks: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lib {
+    Rlib,
+    Cdylib,
+    ProcMacro,
+}
+
 pub struct Member {
+    pub lib: Lib,
     pub features: usize,
     pub defaults: Vec<usize>,
     pub implies: Vec<(usize, usize)>,
     pub deps: Vec<Dep>,
     pub dev_deps: Vec<Dep>,
+    pub build_deps: Vec<Dep>,
+    pub build_script: bool,
     pub forwards: Vec<Forward>,
+    pub bins: Vec<Bin>,
+    pub integration_test: bool,
+}
+
+pub struct Bin {
+    pub explicit: bool,
+    pub required: Vec<usize>,
 }
 
 pub struct Dep {
@@ -27,17 +90,28 @@ pub struct Dep {
     pub enabled_by: Option<usize>,
     pub default_features: bool,
     pub features: Vec<usize>,
+    pub platform: Platform,
+    pub workspace: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Platform {
+    Any,
+    Unix,
+    Linux,
+    Windows,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum DepKind {
     Normal,
     Dev,
+    Build,
 }
 
 pub struct Forward {
     pub feature: usize,
-    pub kind: Kind,
+    pub kind: DepKind,
     pub dep: usize,
     pub dep_feature: usize,
 }
@@ -46,17 +120,87 @@ pub enum Enable {
     Feature(String),
     Dep(usize),
     Forward {
-        kind: Kind,
+        kind: DepKind,
         dep: usize,
         feature: usize,
     },
 }
 
+impl Platform {
+    pub const fn active(self) -> bool {
+        !matches!(self, Self::Windows)
+    }
+
+    pub const fn cfg(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::Unix => Some("cfg(unix)"),
+            Self::Linux => Some("cfg(target_os = \"linux\")"),
+            Self::Windows => Some("cfg(windows)"),
+        }
+    }
+}
+
+impl Config {
+    pub const fn rustflags_active(&self) -> bool {
+        match self.rustflags {
+            Rustflags::None => false,
+            Rustflags::Build => true,
+            Rustflags::Target(platform) => platform.active(),
+        }
+    }
+}
+
+impl Profile {
+    fn member_override(&self, index: usize) -> Option<&Override> {
+        self.packages
+            .iter()
+            .find(|(package, _)| *package == Package::Member(index))
+            .map(|(_, settings)| settings)
+    }
+
+    pub fn debug_assertions(&self, index: usize, default: bool) -> bool {
+        self.member_override(index)
+            .and_then(|settings| settings.debug_assertions)
+            .or(self.debug_assertions)
+            .unwrap_or(default)
+    }
+
+    pub fn overflow_checks(&self, index: usize, default: bool) -> bool {
+        self.member_override(index)
+            .and_then(|settings| settings.overflow_checks)
+            .or(self.overflow_checks)
+            .unwrap_or(default)
+    }
+
+    pub fn opt_level(&self, index: usize, host: bool, default: &'static str) -> &'static str {
+        let member = self
+            .member_override(index)
+            .and_then(|settings| settings.opt_level);
+        if host {
+            member.unwrap_or("0")
+        } else {
+            member.or(self.opt_level).unwrap_or(default)
+        }
+    }
+
+    pub fn debug(&self, index: usize, default: bool) -> bool {
+        let debug = self
+            .member_override(index)
+            .and_then(|settings| settings.debug)
+            .or(self.debug);
+        debug.map_or(default, |debug| {
+            !matches!(debug, "false" | "0" | "\"none\"")
+        })
+    }
+}
+
 impl Member {
-    pub fn dep(&self, kind: Kind, index: usize) -> &Dep {
+    pub fn deps_of(&self, kind: DepKind) -> &[Dep] {
         match kind {
-            Kind::Normal => &self.deps[index],
-            Kind::Dev => &self.dev_deps[index],
+            DepKind::Normal => &self.deps,
+            DepKind::Dev => &self.dev_deps,
+            DepKind::Build => &self.build_deps,
         }
     }
 
@@ -100,153 +244,4 @@ impl Member {
 
 pub fn feature_name(feature: usize) -> String {
     format!("f{feature}")
-}
-
-fn enables_no_optional_dep(members: &[Member], index: usize, feature: &str) -> bool {
-    let member = &members[index];
-    let table: BTreeMap<String, Vec<Enable>> = member.feature_table().into_iter().collect();
-    let mut seen = BTreeSet::from([feature.to_owned()]);
-    let mut pending = vec![feature.to_owned()];
-    while let Some(feature) = pending.pop() {
-        for enable in &table[&feature] {
-            match enable {
-                Enable::Feature(name) => {
-                    if seen.insert(name.clone()) {
-                        pending.push(name.clone());
-                    }
-                }
-                Enable::Dep(_)
-                | Enable::Forward {
-                    kind: Kind::Dev, ..
-                } => return false,
-                Enable::Forward {
-                    kind: Kind::Normal,
-                    dep,
-                    feature,
-                } => {
-                    if !enables_no_optional_dep(
-                        members,
-                        member.deps[*dep].target,
-                        &feature_name(*feature),
-                    ) {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
-fn pick_targets(rng: &mut Rng, index: usize, taken: &[usize]) -> Vec<usize> {
-    let mut targets = Vec::new();
-    if index > 0 {
-        for _ in 0..rng.below(index.min(4) + 1) {
-            let target = rng.below(index);
-            if !targets.contains(&target) && !taken.contains(&target) {
-                targets.push(target);
-            }
-        }
-    }
-    targets
-}
-
-fn pick_forwards(
-    rng: &mut Rng,
-    features: usize,
-    kind: Kind,
-    deps: &[Dep],
-    members: &[Member],
-    allowed: impl Fn(usize, usize) -> bool,
-) -> Vec<Forward> {
-    let mut forwards = Vec::new();
-    if features > 0 {
-        for (dep, Dep { target, .. }) in deps.iter().enumerate() {
-            let dep_features = members[*target].features;
-            if dep_features > 0 && rng.one_in(3) {
-                let forward = Forward {
-                    feature: rng.below(features),
-                    kind,
-                    dep,
-                    dep_feature: rng.below(dep_features),
-                };
-                if allowed(*target, forward.dep_feature) {
-                    forwards.push(forward);
-                }
-            }
-        }
-    }
-    forwards
-}
-
-pub fn generate(rng: &mut Rng, count: usize) -> Workspace {
-    let mut members: Vec<Member> = Vec::with_capacity(count);
-    for index in 0..count {
-        let features = rng.below(4);
-
-        let targets = pick_targets(rng, index, &[]);
-        let deps: Vec<Dep> = targets
-            .iter()
-            .map(|&target| Dep {
-                target,
-                enabled_by: (features > 0 && rng.one_in(3)).then(|| rng.below(features)),
-                default_features: !rng.one_in(4),
-                features: (0..members[target].features)
-                    .filter(|_| rng.one_in(2))
-                    .collect(),
-            })
-            .collect();
-
-        let dev_deps: Vec<Dep> = pick_targets(rng, index, &targets)
-            .into_iter()
-            .map(|target| Dep {
-                target,
-                enabled_by: None,
-                default_features: !rng.one_in(4),
-                features: (0..members[target].features)
-                    .filter(|_| rng.one_in(3))
-                    .collect(),
-            })
-            .collect();
-
-        let mut forwards = pick_forwards(rng, features, Kind::Normal, &deps, &members, |_, _| true);
-        // cargo test --workspace compiles a crate with a feature that a dev-dependency forward
-        // enabled but without the optional dependencies that feature turns on, so dev-dependency
-        // forwards only go to features that can never turn one on.
-        forwards.extend(pick_forwards(
-            rng,
-            features,
-            Kind::Dev,
-            &dev_deps,
-            &members,
-            |target, feature| enables_no_optional_dep(&members, target, &feature_name(feature)),
-        ));
-
-        let defaults = (0..features).filter(|_| rng.one_in(3)).collect();
-        let mut implies = Vec::new();
-        for feature in 1..features {
-            if rng.one_in(3) {
-                implies.push((feature, rng.below(feature)));
-            }
-        }
-
-        members.push(Member {
-            features,
-            defaults,
-            implies,
-            deps,
-            dev_deps,
-            forwards,
-        });
-    }
-
-    let env = (0..rng.below(3))
-        .map(|index| EnvVar {
-            name: format!("BASELINE_GEN_{index}"),
-            value: format!("value-{}", rng.below(1000)),
-            force: rng.one_in(2),
-        })
-        .collect();
-
-    Workspace { members, env }
 }

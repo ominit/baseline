@@ -1,0 +1,234 @@
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use super::ident;
+use crate::resolve::{Resolved, Side};
+use crate::workspace::{DepKind, Lib, Member, Workspace};
+
+fn value(index: usize, member: &Member, members: &[Member]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "fn value() -> u64 {{");
+    let _ = writeln!(out, "    let mut value: u64 = {index};");
+    let _ = writeln!(out, "    value = value.rotate_left(1);");
+    for dep in &member.deps {
+        let call = if members[dep.target].lib == Lib::ProcMacro {
+            format!("{}::report!().len() as u64", ident(dep.target))
+        } else {
+            format!("{}::value()", ident(dep.target))
+        };
+        let mut cfgs = Vec::new();
+        if let Some(cfg) = dep.platform.cfg() {
+            cfgs.push(format!("#[{cfg}]"));
+        }
+        if let Some(feature) = dep.enabled_by {
+            cfgs.push(format!("#[cfg(feature = \"f{feature}\")]"));
+        }
+        for cfg in cfgs {
+            let _ = writeln!(out, "    {cfg}");
+        }
+        let _ = writeln!(out, "    {{");
+        let _ = writeln!(out, "        value = value.wrapping_add({call});");
+        let _ = writeln!(out, "    }}");
+    }
+    for feature in 0..member.features {
+        let _ = writeln!(out, "    #[cfg(feature = \"f{feature}\")]");
+        let _ = writeln!(out, "    {{");
+        let _ = writeln!(out, "        value = value.wrapping_add({});", feature + 1);
+        let _ = writeln!(out, "    }}");
+    }
+    let _ = writeln!(out, "    value");
+    let _ = writeln!(out, "}}");
+    out
+}
+
+fn report(member: &Member, name: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "fn features() -> Vec<&'static str> {{");
+    let table = member.feature_table();
+    if table.is_empty() {
+        let _ = writeln!(out, "    Vec::new()");
+    } else {
+        let _ = writeln!(out, "    [");
+        for (feature, _) in table {
+            let _ = writeln!(
+                out,
+                "        (\"{feature}\", cfg!(feature = \"{feature}\")),"
+            );
+        }
+        let _ = writeln!(out, "    ]");
+        let _ = writeln!(out, "    .into_iter()");
+        let _ = writeln!(
+            out,
+            "    .filter_map(|(name, enabled)| enabled.then_some(name))"
+        );
+        let _ = writeln!(out, "    .collect()");
+    }
+    let _ = writeln!(out, "}}");
+    let _ = write!(
+        out,
+        r#"
+fn overflow_checks() -> bool {{
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {{}}));
+    let overflowed =
+        std::panic::catch_unwind(|| std::hint::black_box(u8::MAX) + std::hint::black_box(1)).is_err();
+    std::panic::set_hook(hook);
+    overflowed
+}}
+
+{name} {{
+    format!(
+        "features={{}} debug_assertions={{}} overflow_checks={{}} config_cfg={{}} profile_cfg={{}} build={{}}",
+        features().join(","),
+        cfg!(debug_assertions),
+        overflow_checks(),
+        cfg!(baseline_gen_config),
+        cfg!(baseline_gen_profile),
+        option_env!("BASELINE_GEN_BUILD").unwrap_or("none"),
+    )
+}}
+"#
+    );
+    out
+}
+
+pub fn lib(index: usize, member: &Member, members: &[Member]) -> String {
+    match member.lib {
+        Lib::ProcMacro => format!(
+            "use proc_macro::TokenStream;\n\n{}\n{}\n#[proc_macro]\npub fn report(_: TokenStream) -> TokenStream {{\n    let _ = std::hint::black_box(value());\n    format!(\"{{:?}}\", report_text()).parse().expect(\"a string literal\")\n}}\n",
+            value(index, member, members),
+            report(member, "fn report_text() -> String"),
+        ),
+        Lib::Rlib | Lib::Cdylib => format!(
+            "pub {}\n{}\n#[cfg(test)]\nmod tests;\n",
+            value(index, member, members),
+            report(member, "pub fn report() -> String"),
+        ),
+    }
+}
+
+pub fn build_script(member: &Member) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "fn main() {{");
+    let _ = writeln!(
+        out,
+        "    let mut features: Vec<String> = std::env::vars()\n        .filter_map(|(key, _)| key.strip_prefix(\"CARGO_FEATURE_\").map(str::to_lowercase))\n        .collect();"
+    );
+    let _ = writeln!(out, "    features.sort();");
+    let _ = writeln!(
+        out,
+        "    let var = |name: &str| std::env::var(name).unwrap_or_default();"
+    );
+    let _ = writeln!(
+        out,
+        "    let mut report = format!(\n        \"{{{{features={{}};profile={{}};opt_level={{}}\",\n        features.join(\",\"),\n        var(\"PROFILE\"),\n        var(\"OPT_LEVEL\"),\n    );"
+    );
+    for dep in &member.build_deps {
+        let _ = writeln!(
+            out,
+            "    report.push_str(&format!(\";{0}=({{}})\", {0}::report()));",
+            ident(dep.target)
+        );
+    }
+    let _ = writeln!(out, "    report.push('}}');");
+    let _ = writeln!(
+        out,
+        "    println!(\"cargo:rustc-env=BASELINE_GEN_DEBUG={{}}\", var(\"DEBUG\"));"
+    );
+    let _ = writeln!(
+        out,
+        "    println!(\"cargo:rustc-env=BASELINE_GEN_BUILD={{report}}\");"
+    );
+    let _ = writeln!(out, "}}");
+    out
+}
+
+pub fn bin(index: usize) -> String {
+    format!(
+        "fn main() {{\n    println!(\"{{}} debug={{}}\", {}::report(), option_env!(\"BASELINE_GEN_DEBUG\").unwrap_or(\"none\"));\n}}\n",
+        ident(index)
+    )
+}
+
+fn checks(out: &mut String, checks: &[(String, String, String)]) {
+    let _ = writeln!(out, "    let checks: Vec<(&str, String, &str)> = vec![");
+    for (label, actual, expected) in checks {
+        let _ = writeln!(out, "        ({label:?}, {actual}, {expected:?}),");
+    }
+    let _ = writeln!(out, "    ];");
+    let _ = writeln!(
+        out,
+        "    let wrong: Vec<_> = checks.iter().filter(|(_, actual, expected)| actual != expected).collect();"
+    );
+    let _ = writeln!(out, "    assert!(wrong.is_empty(), \"{{wrong:#?}}\");");
+}
+
+pub fn tests(workspace: &Workspace, resolved: &Resolved, index: usize) -> Option<String> {
+    let member = &workspace.members[index];
+    if member.lib == Lib::ProcMacro {
+        return None;
+    }
+    let mut expected = vec![(
+        "self".to_owned(),
+        "super::report()".to_owned(),
+        resolved.report(workspace, (Side::Target, index)),
+    )];
+    if member.build_script {
+        expected.push((
+            "DEBUG".to_owned(),
+            "env!(\"BASELINE_GEN_DEBUG\").to_owned()".to_owned(),
+            resolved.debug(workspace, index),
+        ));
+    }
+    let mut linked = BTreeSet::new();
+    for edge in resolved.edges(&workspace.members, (Side::Target, index)) {
+        if edge.kind != DepKind::Build {
+            linked.insert(edge.unit);
+        }
+    }
+    for (side, target) in linked {
+        let call = match side {
+            Side::Target => format!("{}::report()", ident(target)),
+            Side::Host => format!("{}::report!().to_owned()", ident(target)),
+        };
+        expected.push((
+            ident(target),
+            call,
+            resolved.report(workspace, (side, target)),
+        ));
+    }
+    for var in &workspace.config.env {
+        expected.push((
+            format!("env!({})", var.name),
+            format!("env!({:?}).to_owned()", var.name),
+            var.value.clone(),
+        ));
+        expected.push((
+            format!("std::env::var({})", var.name),
+            format!("std::env::var({:?}).unwrap_or_default()", var.name),
+            var.value.clone(),
+        ));
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "#[test]");
+    let _ = writeln!(out, "fn matches_cargo() {{");
+    checks(&mut out, &expected);
+    let _ = writeln!(out, "}}");
+    Some(out)
+}
+
+pub fn integration_test(workspace: &Workspace, resolved: &Resolved, index: usize) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "#[test]");
+    let _ = writeln!(out, "fn matches_cargo() {{");
+    checks(
+        &mut out,
+        &[(
+            ident(index),
+            format!("{}::report()", ident(index)),
+            resolved.report(workspace, (Side::Target, index)),
+        )],
+    );
+    let _ = writeln!(out, "}}");
+    out
+}

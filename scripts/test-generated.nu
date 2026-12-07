@@ -1,8 +1,9 @@
 #!/usr/bin/env nu
 
-# Writes workspaces with baseline-gen and builds their `cargo-test` check and
-# baseline's per-member test checks against a baseline flake, then lists the
-# derivations and tests that failed. Run it from `nix develop`.
+# Writes workspaces with baseline-gen and builds their `cargo-test` and
+# `release-outputs` checks and baseline's per-member test checks against a
+# baseline flake, then lists the derivations and tests that failed. Run it from
+# `nix develop`.
 def main [
     --baseline: string # Flake reference of the baseline to test, the working copy by default.
     --crates: int = 10 # Number of workspace members.
@@ -19,7 +20,7 @@ def main [
     let results = $seeds | par-each --threads $jobs {|seed|
         let dir = $out | path join $"($crates)-($seed)"
         rm --recursive --force $dir
-        ^$generator --seed $seed --crates $crates --baseline $baseline $dir
+        ^$generator generate --seed $seed --crates $crates --baseline $baseline $dir
         cd $dir
         cargo generate-lockfile --offline --quiet
         let generated = crate2nix generate | complete
@@ -28,7 +29,7 @@ def main [
         }
 
         let flake = $"path:($dir)#checks.x86_64-linux"
-        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: name == "cargo-test" || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
+        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.elem name ["cargo-test" "release-outputs"] || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
         if $checks.exit_code != 0 {
             error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
         }

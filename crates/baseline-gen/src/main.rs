@@ -1,79 +1,91 @@
+mod audit;
+mod construct;
+mod generate;
 mod render;
 mod resolve;
 mod rng;
 mod workspace;
 
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
-/// Writes a seeded, randomly shaped Cargo workspace that builds with baseline.
-/// Its tests check that every crate gets the features `cargo test --workspace`
-/// gives it and the `[env]` of `.cargo/config.toml`.
+use crate::construct::Construct;
+
 #[derive(Parser)]
 struct Args {
-    /// Seed for every random choice. The same seed writes the same workspace.
-    #[arg(long, default_value_t = 0)]
-    seed: u64,
-
-    /// Number of workspace members.
-    #[arg(long, default_value_t = 10)]
-    crates: usize,
-
-    /// Flake reference the workspace takes baseline from.
-    #[arg(long, default_value = "github:ominit/baseline")]
-    baseline: String,
-
-    /// Directory to write the workspace to.
-    out: PathBuf,
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn write(path: &Path, contents: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)
+#[derive(Subcommand)]
+enum Command {
+    /// Writes a seeded, randomly shaped Cargo workspace that builds with baseline.
+    /// Its checks compare what `cargo test` and `cargo build --release` produce,
+    /// and what baseline builds, with what cargo should produce.
+    Generate {
+        /// Seed for every random choice. The same seed writes the same workspace.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+
+        /// Number of workspace members.
+        #[arg(long, default_value_t = 10)]
+        crates: usize,
+
+        /// Flake reference the workspace takes baseline from.
+        #[arg(long, default_value = "github:ominit/baseline")]
+        baseline: String,
+
+        /// Directory to write the workspace to.
+        out: PathBuf,
+    },
+
+    /// Lists the Cargo constructs a workspace uses, and the ones that
+    /// baseline-gen doesn't generate. Exits with 1 if there are any of those.
+    Audit {
+        /// Root of the workspace.
+        root: PathBuf,
+    },
+
+    /// Lists the constructs that baseline-gen knows.
+    Constructs,
 }
 
-fn main() -> io::Result<()> {
-    let args = Args::parse();
-    let workspace = workspace::generate(&mut rng::Rng(args.seed), args.crates);
-    let resolved = resolve::resolve(&workspace.members);
-
-    write(
-        &args.out.join("Cargo.toml"),
-        &render::root_manifest(args.crates),
-    )?;
-    write(
-        &args.out.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"stable\"\ncomponents = [\"clippy\", \"rustfmt\"]\nprofile = \"minimal\"\n",
-    )?;
-    write(&args.out.join("flake.nix"), &render::flake(&args.baseline))?;
-    write(
-        &args.out.join(".gitignore"),
-        "target/\n/result\n/result-*\n",
-    )?;
-    if !workspace.env.is_empty() {
-        write(
-            &args.out.join(".cargo/config.toml"),
-            &render::cargo_config(&workspace.env),
-        )?;
+fn main() -> io::Result<ExitCode> {
+    match Args::parse().command {
+        Command::Generate {
+            seed,
+            crates,
+            baseline,
+            out,
+        } => {
+            let workspace = generate::generate(&mut rng::Rng(seed), crates);
+            render::write(&out, &workspace, &baseline)?;
+        }
+        Command::Audit { root } => {
+            let report = audit::audit(&root)?;
+            for construct in &report.constructs {
+                println!("uses {construct:?}: {}", construct.describe());
+            }
+            for item in &report.unsupported {
+                println!("unsupported {item}");
+            }
+            if !report.unsupported.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Constructs => {
+            for construct in Construct::ALL {
+                let generated = if construct.generated() {
+                    ""
+                } else {
+                    " (audited, not generated)"
+                };
+                println!("{construct:?}: {}{generated}", construct.describe());
+            }
+        }
     }
-    for (index, member) in workspace.members.iter().enumerate() {
-        let dir = args.out.join("crates").join(render::name(index));
-        write(&dir.join("Cargo.toml"), &render::manifest(index, member))?;
-        write(&dir.join("src/lib.rs"), &render::source(index, member))?;
-        write(
-            &dir.join("src/tests.rs"),
-            &render::tests(
-                index,
-                &resolved.features,
-                &resolved.linked[index],
-                &workspace.env,
-            ),
-        )?;
-    }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
