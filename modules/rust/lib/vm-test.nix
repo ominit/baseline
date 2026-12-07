@@ -5,11 +5,11 @@
   name,
   binaries,
   inputs,
-  env,
+  preRun,
 }: let
   script = pkgs.writeShellScript "${name}-run" ''
     set -euo pipefail
-    ${lib.concatLines (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") env)}
+    ${preRun}
     export RUST_BACKTRACE=1
 
     work="$(mktemp -d)"

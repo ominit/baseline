@@ -62,8 +62,11 @@
       cargo = rustToolchain;
     };
   hostBuildRustCrate = mkBuildRustCrate pkgs;
-  mkCargoNix = cargoProfile:
-    pkgs.callPackage (root + "/Cargo.nix") ({
+  mkWorkspace = cargoProfile:
+    import ./lib/workspace.nix {
+      inherit lib crateOverrides;
+      inherit (pkgs) stdenv;
+      cargoNix = pkgs.callPackage (root + "/Cargo.nix") {
         inherit cargoProfile;
         buildRustCrateForPkgs = cratePkgs:
           if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
@@ -73,10 +76,10 @@
         applyCargoProfiles = true;
         cargoProfileDefaults = true;
         dotCargoConfig = true;
-      }
-      // lib.optionalAttrs (settings.crateOverrides != {}) {defaultCrateOverrides = crateOverrides;});
-  releaseCargoNix = mkCargoNix "release";
-  devCargoNix = mkCargoNix "dev";
+      };
+    };
+  releaseWorkspace = mkWorkspace "release";
+  devWorkspace = mkWorkspace "dev";
 
   mkCargoCheck = import ./lib/cargo-check.nix {
     inherit lib pkgs rustToolchain src;
@@ -103,17 +106,19 @@
     env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
     vm = test.vm or false;
   };
-  testBinaries = lib.mapAttrs (_: member: member.buildTests) devCargoNix.workspaceMembers;
+  testBinaries = lib.mapAttrs (_: member: member.buildTests) devWorkspace.members;
 
   mkTestCheck = name: member: let
     test = testSettings name;
+    preRun = lib.concatLines (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") test.env) + devWorkspace.cargoConfigEnv;
   in
     if test.vm
     then
       vmTest {
         name = "test-${name}";
         binaries = testBinaries.${name};
-        inherit (test) inputs env;
+        inherit (test) inputs;
+        inherit preRun;
       }
     else if lib.elem name procMacroMembers
     then
@@ -126,16 +131,15 @@
         '';
       }
     else
-      member.build.override {
-        runTests = true;
-        testInputs = test.inputs;
-        testPreRun = lib.concatLines (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") test.env);
+      member.runTests {
+        inherit (test) inputs;
+        inherit preRun;
       };
 
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
   baseline = {
-    crates = lib.mapAttrs (_: member: member.build) releaseCargoNix.workspaceMembers;
+    crates = lib.mapAttrs (_: member: member.build) releaseWorkspace.members;
     inherit testBinaries;
     rust = {
       toolchain = rustToolchain;
@@ -158,7 +162,7 @@ in {
   treefmt.settings.excludes = ["Cargo.nix"];
 
   checks =
-    lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devCargoNix.workspaceMembers
+    lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devWorkspace.members
     // {
       cargo-nix = mkCargoCheck {
         name = "cargo-nix";
