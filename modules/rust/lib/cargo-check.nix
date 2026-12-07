@@ -1,6 +1,5 @@
 {
   lib,
-  pkgs,
   stdenv,
   rustToolchain,
   src,
@@ -19,15 +18,13 @@
       // {
         version = "0.0.0";
         strictDeps = true;
-        nativeBuildInputs =
-          [
-            rustToolchain
-            pkgs.rustPlatform.cargoSetupHook
-          ]
-          ++ native.nativeBuildInputs
-          ++ nativeBuildInputs;
+        nativeBuildInputs = [rustToolchain] ++ native.nativeBuildInputs ++ nativeBuildInputs;
         inherit (native) buildInputs;
-        inherit cargoDeps;
+        postPatch = ''
+          diff -u ${cargoDeps}/Cargo.lock Cargo.lock
+          mkdir -p .cargo
+          sed "s|^directory = .*|directory = \"${cargoDeps}\"|" ${cargoDeps}/.cargo/config.toml >> .cargo/config.toml
+        '';
         env = native.env // env;
         buildPhase = ''
           export HOME="$TMPDIR/home"

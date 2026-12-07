@@ -13,7 +13,10 @@
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   crate2nix = inputs.crate2nix.packages.${system}.default;
-  withMold = pkgs.stdenvAdapters.useMoldLinker;
+  withMold = stdenv:
+    if stdenv.hostPlatform.isLinux
+    then pkgs.stdenvAdapters.useMoldLinker stdenv
+    else stdenv;
 
   manifest = lib.importTOML (root + "/Cargo.toml");
   memberPaths = manifest.workspace.members;
@@ -60,6 +63,7 @@
       stdenv = withMold cratePkgs.stdenv;
       rustc = rustToolchain;
       cargo = rustToolchain;
+      defaultTargetCfgFromRustc = true;
     };
   hostBuildRustCrate = mkBuildRustCrate pkgs;
   mkWorkspace = cargoProfile:
@@ -82,15 +86,15 @@
   devWorkspace = mkWorkspace "dev";
 
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib pkgs rustToolchain src;
+    inherit lib rustToolchain src;
     stdenv = withMold pkgs.stdenv;
     cargoArtifacts = import ./lib/cargo-artifacts.nix {
       inherit lib manifest root;
       inherit (pkgs) formats runCommand;
     };
-    cargoDeps = pkgs.rustPlatform.importCargoLock {
+    cargoDeps = import ./lib/cargo-vendor.nix {
+      inherit lib pkgs outputHashes;
       lockFile = root + "/Cargo.lock";
-      inherit outputHashes;
     };
     native = import ./lib/native-inputs.nix {
       inherit lib crateOverrides;

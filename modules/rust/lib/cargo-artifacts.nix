@@ -6,9 +6,12 @@
   manifest,
 }: let
   memberPaths = manifest.workspace.members;
-  stubManifest = (formats.toml {}).generate "Cargo.toml" (lib.recursiveUpdate manifest {
-    workspace.lints.cargo.unused_dependencies = "allow";
-  });
+  # Stubs use none of their dependencies and their code would trip the workspace lints. Lints only
+  # reach workspace members, so replacing them leaves the dependency builds unchanged.
+  stubManifest = (formats.toml {}).generate "Cargo.toml" (manifest
+    // {
+      workspace = manifest.workspace // {lints.cargo.unused_dependencies = "allow";};
+    });
   members =
     map (path: let
       memberManifest = lib.importTOML (root + "/${path}/Cargo.toml");
