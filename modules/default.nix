@@ -2,6 +2,7 @@
   imports = [
     inputs.treefmt-nix.flakeModule
     ./checks.nix
+    ./dev-shell.nix
     ./formatters.nix
     (inputs.flake-parts.lib.importApply ./rust {inherit inputs;})
     ({

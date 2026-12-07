@@ -3,12 +3,15 @@
   cfg,
   root,
 }: {
+  config,
   lib,
   pkgs,
   system,
   ...
 }: let
-  rustToolchain = (inputs.rust-overlay.lib.mkRustBin {} pkgs).fromRustupToolchainFile (root + "/rust-toolchain.toml");
+  settings = config.baseline.rust;
+  rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
+  rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   crate2nix = inputs.crate2nix.packages.${system}.default;
   withMold = pkgs.stdenvAdapters.useMoldLinker;
 
@@ -36,6 +39,22 @@
     );
   };
 
+  crateHashes = root + "/crate-hashes.json";
+  gitPackageName = id: let
+    parts = builtins.match "git\\+([^?#]*)[^#]*#(.*)" id;
+    url = builtins.elemAt parts 0;
+    fragment = builtins.elemAt parts 1;
+    nameVersion = builtins.match "(.*)@(.*)" fragment;
+  in
+    if nameVersion != null
+    then lib.concatStringsSep "-" nameVersion
+    else "${lib.removeSuffix ".git" (baseNameOf url)}-${fragment}";
+  outputHashes = lib.optionalAttrs (builtins.pathExists crateHashes) (
+    lib.mapAttrs' (id: lib.nameValuePair (gitPackageName id))
+    (lib.filterAttrs (id: _: lib.hasPrefix "git+" id) (lib.importJSON crateHashes))
+  );
+
+  crateOverrides = pkgs.defaultCrateOverrides // settings.crateOverrides;
   mkBuildRustCrate = cratePkgs:
     (inputs.crate2nix.lib.buildRustCrateForPkgs cratePkgs).override {
       stdenv = withMold cratePkgs.stdenv;
@@ -44,119 +63,102 @@
     };
   hostBuildRustCrate = mkBuildRustCrate pkgs;
   mkCargoNix = cargoProfile:
-    pkgs.callPackage (root + "/Cargo.nix") {
-      inherit cargoProfile;
-      buildRustCrateForPkgs = cratePkgs:
-        if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
-        then hostBuildRustCrate
-        else mkBuildRustCrate cratePkgs;
-      featureUnification = "workspace";
-      applyCargoProfiles = true;
-      cargoProfileDefaults = true;
-      dotCargoConfig = true;
-    };
+    pkgs.callPackage (root + "/Cargo.nix") ({
+        inherit cargoProfile;
+        buildRustCrateForPkgs = cratePkgs:
+          if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
+          then hostBuildRustCrate
+          else mkBuildRustCrate cratePkgs;
+        featureUnification = "workspace";
+        applyCargoProfiles = true;
+        cargoProfileDefaults = true;
+        dotCargoConfig = true;
+      }
+      // lib.optionalAttrs (settings.crateOverrides != {}) {defaultCrateOverrides = crateOverrides;});
   releaseCargoNix = mkCargoNix "release";
   devCargoNix = mkCargoNix "dev";
 
-  cargoArtifacts = import ./lib/cargo-artifacts.nix {
-    inherit lib manifest root;
-    inherit (pkgs) formats runCommand;
+  mkCargoCheck = import ./lib/cargo-check.nix {
+    inherit lib pkgs rustToolchain src;
+    stdenv = withMold pkgs.stdenv;
+    cargoArtifacts = import ./lib/cargo-artifacts.nix {
+      inherit lib manifest root;
+      inherit (pkgs) formats runCommand;
+    };
+    cargoDeps = pkgs.rustPlatform.importCargoLock {
+      lockFile = root + "/Cargo.lock";
+      inherit outputHashes;
+    };
+    native = import ./lib/native-inputs.nix {
+      inherit lib crateOverrides;
+      lockFile = root + "/Cargo.lock";
+    };
   };
+  vmTest = import ./lib/vm-test.nix {inherit lib pkgs;};
 
-  mkCargoCheck = {
-    name,
-    command,
-    dependenciesCommand ? null,
-    nativeBuildInputs ? [],
-  }: let
-    mkCargoDerivation = {script, ...} @ args:
-      (withMold pkgs.stdenv).mkDerivation ((removeAttrs args ["script"])
-        // {
-          version = "0.0.0";
-          strictDeps = true;
-          nativeBuildInputs =
-            [
-              rustToolchain
-              pkgs.rustPlatform.cargoSetupHook
-            ]
-            ++ nativeBuildInputs;
-          cargoDeps = pkgs.rustPlatform.importCargoLock {
-            lockFile = root + "/Cargo.lock";
-          };
-          buildPhase = ''
-            export HOME="$TMPDIR/home"
-            mkdir -p "$HOME"
-            export CARGO_TARGET_DIR="$TMPDIR/target"
-            export CARGO_TERM_COLOR=always
-            export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+  testSettings = name: let
+    test = settings.tests.${name} or {};
+  in {
+    inputs = test.inputs or [];
+    env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
+    vm = test.vm or false;
+  };
+  testBinaries = lib.mapAttrs (_: member: member.buildTests) devCargoNix.workspaceMembers;
 
-            runHook preBuild
-            ${script}
-            runHook postBuild
-          '';
-        });
-    dependencies = mkCargoDerivation {
-      pname = "${name}-dependencies";
-      src = cargoArtifacts.source;
-      script = ''
-        ${dependenciesCommand}
-        ${cargoArtifacts.removeMembers ''"$CARGO_TARGET_DIR"''}
-      '';
-      installPhase = ''
-        cp -r "$CARGO_TARGET_DIR" "$out"
-      '';
-      dontFixup = true;
-    };
+  mkTestCheck = name: member: let
+    test = testSettings name;
   in
-    mkCargoDerivation {
-      pname = name;
-      inherit src;
-      script =
-        lib.optionalString (dependenciesCommand != null) (cargoArtifacts.restore dependencies ''"$CARGO_TARGET_DIR"'')
-        + command;
-      installPhase = ''
-        mkdir -p "$out"
-      '';
-      passthru = lib.optionalAttrs (dependenciesCommand != null) {inherit dependencies;};
-    };
+    if test.vm
+    then
+      vmTest {
+        name = "test-${name}";
+        binaries = testBinaries.${name};
+        inherit (test) inputs env;
+      }
+    else if lib.elem name procMacroMembers
+    then
+      mkCargoCheck {
+        name = "test-${name}";
+        nativeBuildInputs = [pkgs.cargo-nextest] ++ test.inputs;
+        inherit (test) env;
+        command = ''
+          cargo nextest run -p ${lib.escapeShellArg name} --no-tests=pass
+        '';
+      }
+    else
+      member.build.override {
+        runTests = true;
+        testInputs = test.inputs;
+        testPreRun = lib.concatLines (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") test.env);
+      };
 
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
-  baseline.crates = lib.mapAttrs (_: member: member.build) releaseCargoNix.workspaceMembers;
-
-  devShells.default = lib.mkDefault ((pkgs.mkShell.override {
-      stdenv = withMold pkgs.clangStdenv;
-    }) {
-      buildInputs = with pkgs; [
-        cargo-autoinherit
-        cargo-msrv
-        cargo-nextest
+  baseline = {
+    crates = lib.mapAttrs (_: member: member.build) releaseCargoNix.workspaceMembers;
+    inherit testBinaries;
+    rust = {
+      toolchain = rustToolchain;
+      inherit rustBin;
+    };
+    devShell = {
+      stdenv = lib.mkDefault (withMold pkgs.clangStdenv);
+      packages = [
         crate2nix
+        pkgs.cargo-autoinherit
+        pkgs.cargo-nextest
+        pkgs.just
+        pkgs.pkg-config
+        pkgs.rust-analyzer
         rustToolchain
-        rust-analyzer
-
-        just
-        pkg-config
       ];
-    });
+    };
+  };
 
   treefmt.settings.excludes = ["Cargo.nix"];
 
   checks =
-    lib.concatMapAttrs (name: member: {
-      "test-${name}" =
-        if lib.elem name procMacroMembers
-        then
-          mkCargoCheck {
-            name = "test-${name}";
-            nativeBuildInputs = [pkgs.cargo-nextest];
-            command = ''
-              cargo nextest run -p ${lib.escapeShellArg name} --no-tests=pass
-            '';
-          }
-        else member.build.override {runTests = true;};
-    })
-    devCargoNix.workspaceMembers
+    lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devCargoNix.workspaceMembers
     // {
       cargo-nix = mkCargoCheck {
         name = "cargo-nix";
@@ -192,11 +194,12 @@ in {
 
       doc = mkCargoCheck {
         name = "doc";
+        env.RUSTDOCFLAGS = "--deny warnings";
         dependenciesCommand = ''
-          RUSTDOCFLAGS="--deny warnings" cargo doc --workspace --no-deps
+          cargo doc --workspace --no-deps
         '';
         command = ''
-          RUSTDOCFLAGS="--deny warnings" cargo doc --workspace --no-deps
+          cargo doc --workspace --no-deps
         '';
       };
     };

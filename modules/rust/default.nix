@@ -23,10 +23,56 @@ in {
     };
 
     perSystem = flake-parts-lib.mkPerSystemOption {
-      options.baseline.crates = lib.mkOption {
-        type = lib.types.lazyAttrsOf lib.types.package;
-        default = {};
-        description = "Release builds of the workspace members, by crate name.";
+      options.baseline = {
+        crates = lib.mkOption {
+          type = lib.types.lazyAttrsOf lib.types.package;
+          default = {};
+          description = "Release builds of the workspace members, by crate name.";
+        };
+
+        testBinaries = lib.mkOption {
+          type = lib.types.lazyAttrsOf lib.types.package;
+          default = {};
+          description = "Test executables of the workspace members, built without running them, by crate name.";
+        };
+
+        rust = {
+          toolchain = lib.mkOption {
+            type = lib.types.package;
+            description = "The toolchain from rust-toolchain.toml.";
+          };
+
+          rustBin = lib.mkOption {
+            type = lib.types.raw;
+            description = "rust-overlay's toolchains, for toolchains other than the workspace's.";
+          };
+
+          crateOverrides = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.functionTo (lib.types.attrsOf lib.types.anything));
+            default = {};
+            description = "buildRustCrate overrides by crate name, applied over nixpkgs' defaultCrateOverrides.";
+          };
+
+          tests = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.submodule {
+              options = {
+                inputs = lib.mkOption {
+                  type = lib.types.listOf lib.types.package;
+                  default = [];
+                  description = "Packages on the PATH of the tests.";
+                };
+                env = lib.mkOption {
+                  type = lib.types.attrsOf lib.types.str;
+                  default = {};
+                  description = "Environment variables of the tests.";
+                };
+                vm = lib.mkEnableOption "running the tests as an unprivileged user in a NixOS VM, for tests the build sandbox can't run";
+              };
+            });
+            default = {};
+            description = "Test settings by crate name.";
+          };
+        };
       };
     };
   };
