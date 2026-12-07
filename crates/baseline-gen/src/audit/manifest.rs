@@ -109,6 +109,8 @@ fn dependency(audit: &mut Audit, file: &str, at: &str, dep: &Value) {
                 }
             }
             "path" => audit.found(Construct::PathDependency),
+            "git" => audit.found(Construct::GitDependency),
+            "branch" | "rev" | "tag" if dep.contains_key("git") => {}
             "workspace" if is_true(value) => audit.found(Construct::WorkspaceDependency),
             "features" => {
                 if value

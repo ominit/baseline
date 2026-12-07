@@ -38,7 +38,7 @@ fn reports_constructs_outside_the_list() {
     .expect("written");
     fs::write(
         root.join("a/Cargo.toml"),
-        "[package]\nname = \"a\"\nlinks = \"z\"\n\n[dependencies]\nserde = \"1.0.0\"\nrenamed = { package = \"b\", path = \"../b\" }\n",
+        "[package]\nname = \"a\"\nlinks = \"z\"\n\n[dependencies]\nserde = \"1.0.0\"\nrune = { git = \"https://example.com/rune\", rev = \"abc\" }\nrenamed = { package = \"b\", path = \"../b\" }\n",
     )
     .expect("written");
 
@@ -47,6 +47,7 @@ fn reports_constructs_outside_the_list() {
         report.constructs,
         BTreeSet::from([
             Construct::RegistryDependency,
+            Construct::GitDependency,
             Construct::GitPatch,
             Construct::PathDependency
         ])
@@ -57,7 +58,6 @@ fn reports_constructs_outside_the_list() {
             "a/Cargo.toml: dependencies.renamed.package",
             "a/Cargo.toml: package.links",
             "a/Cargo.toml: examples/",
-            ".cargo/config.toml: resolver.feature-unification is not \"workspace\"",
         ]
     );
 }

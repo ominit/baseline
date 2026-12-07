@@ -3,6 +3,7 @@ pub enum Construct {
     PathDependency,
     WorkspaceDependency,
     RegistryDependency,
+    GitDependency,
     GitPatch,
     OptionalDependency,
     NoDefaultFeatures,
@@ -32,10 +33,11 @@ pub enum Construct {
 }
 
 impl Construct {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::PathDependency,
         Self::WorkspaceDependency,
         Self::RegistryDependency,
+        Self::GitDependency,
         Self::GitPatch,
         Self::OptionalDependency,
         Self::NoDefaultFeatures,
@@ -65,7 +67,10 @@ impl Construct {
     ];
 
     pub const fn generated(self) -> bool {
-        !matches!(self, Self::RegistryDependency | Self::GitPatch)
+        !matches!(
+            self,
+            Self::RegistryDependency | Self::GitDependency | Self::GitPatch
+        )
     }
 
     pub const fn describe(self) -> &'static str {
@@ -73,6 +78,7 @@ impl Construct {
             Self::PathDependency => "dependency on a workspace member by path",
             Self::WorkspaceDependency => "dependency from [workspace.dependencies]",
             Self::RegistryDependency => "dependency from crates.io",
+            Self::GitDependency => "dependency from a git repository",
             Self::GitPatch => "git dependency in [patch.crates-io]",
             Self::OptionalDependency => "optional dependency turned on by a `dep:` feature",
             Self::NoDefaultFeatures => "dependency with `default-features = false`",

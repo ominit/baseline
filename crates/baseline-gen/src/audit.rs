@@ -60,12 +60,8 @@ pub fn audit(root: &Path) -> io::Result<Report> {
         .into_iter()
         .map(|name| config_dir.join(name))
         .find(|path| path.is_file());
-    match config {
-        Some(path) => config::config(&mut audit, &read_table(&path)?),
-        None => audit.unsupported(
-            ".cargo/config.toml",
-            "resolver.feature-unification is not \"workspace\"",
-        ),
+    if let Some(path) = config {
+        config::config(&mut audit, &read_table(&path)?);
     }
     Ok(Report {
         constructs: audit.constructs,

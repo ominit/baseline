@@ -11,7 +11,6 @@ const UNSTABLE: [&str; 3] = [
 
 pub fn config(audit: &mut Audit, config: &Table) {
     let file = ".cargo/config.toml";
-    let mut unified = false;
     for (key, value) in config {
         let entries = value.as_table().into_iter().flatten();
         match key.as_str() {
@@ -59,7 +58,6 @@ pub fn config(audit: &mut Audit, config: &Table) {
                 for (key, value) in entries {
                     if key == "feature-unification" && value.as_str() == Some("workspace") {
                         audit.found(Construct::FeatureUnification);
-                        unified = true;
                     } else {
                         audit.unsupported(file, &format!("resolver.{key}"));
                     }
@@ -74,8 +72,5 @@ pub fn config(audit: &mut Audit, config: &Table) {
             }
             _ => audit.unsupported(file, key),
         }
-    }
-    if !unified {
-        audit.unsupported(file, "resolver.feature-unification is not \"workspace\"");
     }
 }
