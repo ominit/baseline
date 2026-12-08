@@ -95,7 +95,7 @@
     };
     cargoDeps = import ./lib/cargo-vendor.nix {
       inherit lib pkgs;
-      inherit (crateTable) outputHashes;
+      inherit (crateTable) outputHashes gitCrates;
       lockFile = root + "/Cargo.lock";
     };
     native = import ./lib/native-inputs.nix {

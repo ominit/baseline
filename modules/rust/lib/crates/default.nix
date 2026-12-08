@@ -159,6 +159,22 @@
   in
     lib.optionalAttrs (ofKind != []) {${attr} = ofKind;};
 
+  gitCheckout = source: let
+    withoutFragment = builtins.head (lib.splitString "#" (lib.removePrefix "git+" source));
+    fragment = lib.last (lib.splitString "#" source);
+    parts = lib.splitString "?" withoutFragment;
+    query = lib.concatStringsSep "?" (builtins.tail parts);
+    revParameter = lib.findFirst (lib.hasPrefix "rev=") null (lib.splitString "&" query);
+  in
+    pkgs.fetchgit {
+      url = builtins.head parts;
+      rev =
+        if revParameter == null
+        then fragment
+        else lib.removePrefix "rev=" revParameter;
+      sha256 = data.git.${source} or (stale "no hash for ${source}");
+    };
+
   source = package: description:
     if !(package ? source)
     then let
@@ -182,22 +198,9 @@
       };
     }
     else if lib.hasPrefix "git+" package.source
-    then let
-      withoutFragment = builtins.head (lib.splitString "#" (lib.removePrefix "git+" package.source));
-      fragment = lib.last (lib.splitString "#" package.source);
-      parts = lib.splitString "?" withoutFragment;
-      query = lib.concatStringsSep "?" (builtins.tail parts);
-      revParameter = lib.findFirst (lib.hasPrefix "rev=") null (lib.splitString "&" query);
-    in {
-      workspace_member = null;
-      src = pkgs.fetchgit {
-        url = builtins.head parts;
-        rev =
-          if revParameter == null
-          then fragment
-          else lib.removePrefix "rev=" revParameter;
-        sha256 = data.git.${package.source} or (stale "no hash for ${package.source}");
-      };
+    then {
+      workspace_member = description.dir or (stale "no directory for ${package.name} ${package.version}");
+      src = gitCheckout package.source;
     }
     else throw "baseline: ${package.name} comes from ${package.source}, which baseline can't fetch";
 
@@ -238,12 +241,21 @@
     // dependenciesOfKind "dev" "devDependencies" description'.dependencies
     // lib.optionalAttrs ((description'.features or {}) != {}) {inherit features;};
 
+  gitLocked = builtins.filter (package: lib.hasPrefix "git+" (package.source or "")) locked;
   members = map (dir: localManifest (normalizePath dir)) workspace.members;
   memberIds = map (member: packageId (findLocked member.name member.version null)) members;
 in {
   outputHashes =
     lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (data.git.${package.source} or (stale "no hash for ${package.source}")))
-      (builtins.filter (package: lib.hasPrefix "git+" (package.source or "")) locked));
+      gitLocked);
+  gitCrates =
+    map (package: {
+      inherit (package) name version;
+      checkout = gitCheckout package.source;
+      rev = lib.last (lib.splitString "#" package.source);
+      dir = (description package).dir or (stale "no directory for ${package.name} ${package.version}");
+    })
+    gitLocked;
   crates = lib.listToAttrs (map (package: lib.nameValuePair (packageId package) (crate package)) locked);
   workspaceMembers = lib.listToAttrs (lib.zipListsWith (member: packageId: lib.nameValuePair member.name {inherit packageId;}) members memberIds);
   workspaceMemberIds = lib.sort (a: b: a < b) memberIds;

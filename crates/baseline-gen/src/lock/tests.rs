@@ -3,7 +3,7 @@ use std::fs;
 use serde_json::json;
 
 use super::cargo::{git_checkout, read, resolve};
-use super::{FILE, Outcome, keys, package, update};
+use super::{FILE, Outcome, is_current, keys, package, update};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -177,4 +177,55 @@ fn each_package_is_on_its_own_line() {
         serde_json::from_str::<serde_json::Value>(&text).expect("JSON"),
         data
     );
+}
+
+#[test]
+fn git_packages_record_their_directory_in_the_checkout() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let root = dir.path().canonicalize().expect("canonical");
+    fs::write(root.join(".cargo-ok"), "").expect("written");
+    fs::create_dir_all(root.join("crates/pkg/src")).expect("created");
+    fs::write(root.join("crates/pkg/src/lib.rs"), "").expect("written");
+    let source = "git+https://example.com/repo#abc";
+    let package = |manifest: &str| {
+        json!({
+            "manifest_path": root.join(manifest),
+            "edition": "2021",
+            "targets": [],
+        })
+    };
+    assert_eq!(
+        package::entry(&package("crates/pkg/Cargo.toml"), source, Vec::new()).expect("an entry")["dir"],
+        "crates/pkg"
+    );
+    assert_eq!(
+        package::entry(&package("Cargo.toml"), source, Vec::new()).expect("an entry")["dir"],
+        "."
+    );
+    assert!(
+        package::entry(&package("crates/pkg/Cargo.toml"), CRATES_IO, Vec::new())
+            .expect("an entry")
+            .get("dir")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_file_without_the_directory_of_a_git_package_is_not_current() {
+    let mut locked = read(LOCK).expect("parsed");
+    let source = "git+https://example.com/serde#abc";
+    locked[3].source = Some(source.to_owned());
+    let external: Vec<_> = locked.iter().filter(|p| p.source.is_some()).collect();
+    let file = |serde: serde_json::Value| {
+        json!({"format": 1, "git": {source: "hash"}, "packages": {
+            "rand 0.7.3": {"source": CRATES_IO},
+            "rand 0.8.5": {"source": CRATES_IO},
+            "serde 1.0.200": serde,
+        }})
+    };
+    assert!(!is_current(&file(json!({"source": source})), &external));
+    assert!(is_current(
+        &file(json!({"source": source, "dir": "serde"})),
+        &external
+    ));
 }

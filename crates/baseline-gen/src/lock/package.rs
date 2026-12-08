@@ -39,6 +39,21 @@ fn insert_if(entry: &mut Map<String, Value>, key: &str, value: &Value, keep: boo
     }
 }
 
+/// The directory of a git package relative to the root of its checkout, which cargo marks with a
+/// `.cargo-ok` file.
+fn checkout_dir(dir: &Path) -> io::Result<String> {
+    let root = dir
+        .ancestors()
+        .find(|ancestor| ancestor.join(".cargo-ok").is_file())
+        .ok_or_else(|| invalid(format!("{} is not in a cargo git checkout", dir.display())))?;
+    let relative = dir.strip_prefix(root).unwrap_or(dir);
+    Ok(if relative.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        relative.to_string_lossy().into_owned()
+    })
+}
+
 /// What evaluation needs to know about a package from cargo metadata's normalized manifest.
 pub fn entry(package: &Value, source: &str, dependencies: Vec<Value>) -> io::Result<Value> {
     let manifest = Path::new(package["manifest_path"].as_str().unwrap_or_default());
@@ -53,6 +68,9 @@ pub fn entry(package: &Value, source: &str, dependencies: Vec<Value>) -> io::Res
 
     let mut entry = Map::new();
     entry.insert("source".to_owned(), source.into());
+    if source.starts_with("git+") {
+        entry.insert("dir".to_owned(), checkout_dir(&dir)?.into());
+    }
     entry.insert("edition".to_owned(), package["edition"].clone());
     let authors = &package["authors"];
     insert_if(

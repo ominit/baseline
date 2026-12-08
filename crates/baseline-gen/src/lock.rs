@@ -70,9 +70,12 @@ fn is_current(existing: &Value, external: &[&Locked]) -> bool {
     existing["format"] == FORMAT
         && packages.len() == keys.len()
         && keys.iter().all(|(key, &index)| {
-            packages
-                .get(key)
-                .is_some_and(|entry| entry["source"].as_str() == external[index].source.as_deref())
+            packages.get(key).is_some_and(|entry| {
+                let source = external[index].source.as_deref();
+                entry["source"].as_str() == source
+                    && (!source.is_some_and(|source| source.starts_with("git+"))
+                        || entry["dir"].is_string())
+            })
         })
         && git_sources(external)
             .iter()
