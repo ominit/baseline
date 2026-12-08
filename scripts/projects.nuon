@@ -1,3 +1,5 @@
 [
     "github:kraai-io/kraai"
+    "github:ominit/nix-relay"
+    "github:ominit/discidium"
 ]
