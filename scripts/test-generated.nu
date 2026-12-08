@@ -30,10 +30,6 @@ def main [
         ^$generator generate --seed $seed --crates $crates --baseline $after $dir
         cd $dir
         cargo generate-lockfile --offline --quiet
-        let generated = crate2nix generate | complete
-        if $generated.exit_code != 0 {
-            error make {msg: $"crate2nix generate failed in ($dir):\n($generated.stderr)"}
-        }
 
         let flake = $"path:($dir)#checks.x86_64-linux"
         let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.elem name ["cargo-test" "release-outputs"] || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete

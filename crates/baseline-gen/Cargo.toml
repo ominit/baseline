@@ -6,6 +6,8 @@ version.workspace = true
 
 [dependencies]
 clap.workspace = true
+semver.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

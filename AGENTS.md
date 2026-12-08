@@ -33,7 +33,7 @@ For the most part, you are the code owner.
 
 ## Checks and testing
 
-- `nix flake check` runs baseline on its own Rust project. Run `nix develop -c crate2nix generate` after changing Rust dependencies and `nix fmt` before finishing.
+- `nix flake check` runs baseline on its own Rust project. Run `nix fmt` after changing Rust dependencies, which updates baseline.lock, and before finishing.
 - `baseline-gen` writes seeded workspaces for testing and performance work. The same seed always writes the same workspace.
 - To try a change on a project that uses baseline, run its checks with `--override-input baseline path:<baseline checkout>`. Nothing in the project changes.
 - Fix flaky tests, don't rerun them.

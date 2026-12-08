@@ -1,10 +1,10 @@
 {
   lib,
   stdenv,
-  cargoNix,
+  internal,
+  workspaceMembers,
   crateOverrides,
 }: let
-  inherit (cargoNix) internal;
   buildRustCrateForPkgsFunc = internal.buildRustCrateForPkgsWithOverrides crateOverrides;
 
   mergedFeatures = runTests: let
@@ -77,5 +77,5 @@ in {
           testPostRun = "";
         };
     })
-    cargoNix.workspaceMembers;
+    workspaceMembers;
 }

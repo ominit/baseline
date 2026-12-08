@@ -16,7 +16,25 @@ in {
 
   config.perSystem = {
     treefmt = lib.mkMerge [
-      {projectRootFile = "flake.nix";}
+      {
+        projectRootFile = "flake.nix";
+        # treefmt-nix's defaults, except for "*.lock", which would keep Cargo.lock from the formatter
+        # that writes baseline.lock.
+        enableDefaultExcludes = false;
+        settings.global.excludes = [
+          "*.diff"
+          "*.patch"
+          "package-lock.json"
+          "go.mod"
+          "go.sum"
+          ".gitattributes"
+          ".gitignore"
+          ".gitmodules"
+          ".hgignore"
+          ".svnignore"
+          "LICENSE"
+        ];
+      }
       (lib.mkIf cfg.json.enable {programs.jsonfmt.enable = true;})
       (lib.mkIf cfg.just.enable {programs.just.enable = true;})
       (lib.mkIf cfg.nix.enable {

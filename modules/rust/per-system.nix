@@ -6,13 +6,13 @@
   config,
   lib,
   pkgs,
-  system,
   ...
 }: let
   settings = config.baseline.rust;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
-  crate2nix = inputs.crate2nix.packages.${system}.default;
+  crate2nixLib = "${inputs.crate2nix}/crate2nix/templates/nix/crate2nix";
+  cargoConfigLib = import "${crate2nixLib}/cargo-config.nix" {inherit lib;};
   withMold = stdenv:
     if stdenv.hostPlatform.isLinux
     then pkgs.stdenvAdapters.useMoldLinker stdenv
@@ -31,31 +31,21 @@
     fileset = lib.fileset.unions (
       [
         (root + "/Cargo.lock")
-        (root + "/Cargo.nix")
         (root + "/Cargo.toml")
         (lib.fileset.maybeMissing (root + "/.cargo"))
         (lib.fileset.maybeMissing (root + "/.config"))
+        (lib.fileset.maybeMissing (root + "/baseline.lock"))
         (lib.fileset.maybeMissing (root + "/clippy.toml"))
-        (lib.fileset.maybeMissing (root + "/crate-hashes.json"))
       ]
       ++ map (path: root + "/${path}") memberPaths
     );
   };
 
-  crateHashes = root + "/crate-hashes.json";
-  gitPackageName = id: let
-    parts = builtins.match "git\\+([^?#]*)[^#]*#(.*)" id;
-    url = builtins.elemAt parts 0;
-    fragment = builtins.elemAt parts 1;
-    nameVersion = builtins.match "(.*)@(.*)" fragment;
-  in
-    if nameVersion != null
-    then lib.concatStringsSep "-" nameVersion
-    else "${lib.removeSuffix ".git" (baseNameOf url)}-${fragment}";
-  outputHashes = lib.optionalAttrs (builtins.pathExists crateHashes) (
-    lib.mapAttrs' (id: lib.nameValuePair (gitPackageName id))
-    (lib.filterAttrs (id: _: lib.hasPrefix "git+" id) (lib.importJSON crateHashes))
-  );
+  crateTable = import ./lib/crates {
+    inherit lib pkgs root;
+    inherit (mkInternal "release") sourceFilter;
+    inherit (cargoConfigLib) parseCfg evalCfg;
+  };
 
   crateOverrides = pkgs.defaultCrateOverrides // settings.crateOverrides;
   mkBuildRustCrate = cratePkgs:
@@ -66,21 +56,32 @@
       defaultTargetCfgFromRustc = true;
     };
   hostBuildRustCrate = mkBuildRustCrate pkgs;
+  mkInternal = cargoProfile:
+    {inherit (crateTable) crates workspaceMemberIds;}
+    // import "${crate2nixLib}/default.nix" {
+      inherit lib pkgs cargoProfile;
+      inherit (pkgs) fetchurl stdenv defaultCrateOverrides;
+      inherit (crateTable) crates workspaceMemberIds profilesFromCargoToml resolverVersion;
+      buildRustCrate = null;
+      buildRustCrateForPkgs = cratePkgs:
+        if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
+        then hostBuildRustCrate
+        else mkBuildRustCrate cratePkgs;
+      strictDeprecation = false;
+      rootFeatures = ["default"];
+      featureUnification = "workspace";
+      applyCargoProfiles = true;
+      cargoProfileDefaults = true;
+      dotCargoConfig = true;
+      dotCargoConfigDirs = [root];
+      dotCargoConfigLib = cargoConfigLib;
+    };
   mkWorkspace = cargoProfile:
     import ./lib/workspace.nix {
       inherit lib crateOverrides;
       inherit (pkgs) stdenv;
-      cargoNix = pkgs.callPackage (root + "/Cargo.nix") {
-        inherit cargoProfile;
-        buildRustCrateForPkgs = cratePkgs:
-          if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
-          then hostBuildRustCrate
-          else mkBuildRustCrate cratePkgs;
-        featureUnification = "workspace";
-        applyCargoProfiles = true;
-        cargoProfileDefaults = true;
-        dotCargoConfig = true;
-      };
+      inherit (crateTable) workspaceMembers;
+      internal = mkInternal cargoProfile;
     };
   releaseWorkspace = mkWorkspace "release";
   devWorkspace = mkWorkspace "dev";
@@ -93,7 +94,8 @@
       inherit (pkgs) formats runCommand;
     };
     cargoDeps = import ./lib/cargo-vendor.nix {
-      inherit lib pkgs outputHashes;
+      inherit lib pkgs;
+      inherit (crateTable) outputHashes;
       lockFile = root + "/Cargo.lock";
     };
     native = import ./lib/native-inputs.nix {
@@ -102,6 +104,31 @@
     };
   };
   vmTest = import ./lib/vm-test.nix {inherit lib pkgs;};
+
+  baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
+  baselineGen = pkgs.rustPlatform.buildRustPackage {
+    pname = "baseline-gen";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = baselineRoot;
+      fileset = lib.fileset.unions [
+        (baselineRoot + "/Cargo.lock")
+        (baselineRoot + "/Cargo.toml")
+        (baselineRoot + "/crates")
+      ];
+    };
+    cargoLock.lockFile = baselineRoot + "/Cargo.lock";
+    doCheck = false;
+    meta.mainProgram = "baseline-gen";
+  };
+  baselineLock =
+    pkgs.runCommand "baseline-lock" {
+      nativeBuildInputs = [pkgs.makeBinaryWrapper];
+      meta.mainProgram = "baseline-gen";
+    } ''
+      makeBinaryWrapper ${lib.getExe baselineGen} "$out/bin/baseline-gen" \
+        --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
+    '';
 
   testSettings = name: let
     test = settings.tests.${name} or {};
@@ -152,7 +179,6 @@ in {
     devShell = {
       stdenv = lib.mkDefault (withMold pkgs.clangStdenv);
       packages = [
-        crate2nix
         pkgs.cargo-autoinherit
         pkgs.cargo-nextest
         pkgs.just
@@ -163,21 +189,15 @@ in {
     };
   };
 
-  treefmt.settings.excludes = ["Cargo.nix"];
+  treefmt.settings.formatter.baseline-lock = {
+    command = lib.getExe baselineLock;
+    options = ["lock"];
+    includes = ["Cargo.lock"];
+  };
 
   checks =
     lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devWorkspace.members
     // {
-      cargo-nix = mkCargoCheck {
-        name = "cargo-nix";
-        nativeBuildInputs = [crate2nix];
-        command = ''
-          cp Cargo.nix "$TMPDIR/Cargo.nix.committed"
-          crate2nix generate
-          diff -u "$TMPDIR/Cargo.nix.committed" Cargo.nix
-        '';
-      };
-
       clippy = mkCargoCheck {
         name = "clippy";
         dependenciesCommand = ''
