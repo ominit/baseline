@@ -106,8 +106,8 @@
   vmTest = import ./lib/vm-test.nix {inherit lib pkgs;};
 
   baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
-  baselineGen = pkgs.rustPlatform.buildRustPackage {
-    pname = "baseline-gen";
+  baselineLockUnwrapped = pkgs.rustPlatform.buildRustPackage {
+    pname = "baseline-lock";
     version = "0.1.0";
     src = lib.fileset.toSource {
       root = baselineRoot;
@@ -118,15 +118,16 @@
       ];
     };
     cargoLock.lockFile = baselineRoot + "/Cargo.lock";
+    cargoBuildFlags = ["--package" "baseline-lock"];
     doCheck = false;
-    meta.mainProgram = "baseline-gen";
+    meta.mainProgram = "baseline-lock";
   };
   baselineLock =
     pkgs.runCommand "baseline-lock" {
       nativeBuildInputs = [pkgs.makeBinaryWrapper];
-      meta.mainProgram = "baseline-gen";
+      meta.mainProgram = "baseline-lock";
     } ''
-      makeBinaryWrapper ${lib.getExe baselineGen} "$out/bin/baseline-gen" \
+      makeBinaryWrapper ${lib.getExe baselineLockUnwrapped} "$out/bin/baseline-lock" \
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
@@ -191,7 +192,6 @@ in {
 
   treefmt.settings.formatter.baseline-lock = {
     command = lib.getExe baselineLock;
-    options = ["lock"];
     includes = ["Cargo.lock"];
   };
 

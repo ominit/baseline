@@ -1,14 +1,13 @@
 mod audit;
 mod construct;
 mod generate;
-mod lock;
 mod render;
 mod resolve;
 mod rng;
 mod workspace;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -52,14 +51,6 @@ enum Command {
 
     /// Lists the constructs that baseline-gen knows.
     Constructs,
-
-    /// Writes baseline.lock next to each Cargo.lock, with what evaluation needs to know about the
-    /// packages that don't come from the workspace. Runs cargo only when the packages changed.
-    Lock {
-        /// Paths of the Cargo.lock files.
-        #[arg(required = true)]
-        lockfiles: Vec<PathBuf>,
-    },
 }
 
 fn main() -> io::Result<ExitCode> {
@@ -83,19 +74,6 @@ fn main() -> io::Result<ExitCode> {
             }
             if !report.unsupported.is_empty() {
                 return Ok(ExitCode::FAILURE);
-            }
-        }
-        Command::Lock { lockfiles } => {
-            for lockfile in lockfiles {
-                let root = lockfile.parent().filter(|dir| !dir.as_os_str().is_empty());
-                let root = root.unwrap_or(Path::new("."));
-                match lock::update(root)? {
-                    lock::Outcome::Current => {}
-                    lock::Outcome::Written => println!("wrote {}", root.join(lock::FILE).display()),
-                    lock::Outcome::Removed => {
-                        println!("removed {}", root.join(lock::FILE).display())
-                    }
-                }
             }
         }
         Command::Constructs => {
