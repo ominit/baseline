@@ -60,7 +60,7 @@ def test [project: string, system: string, before: any, after: string]: nothing 
 # also built with the old one, so the report tells new failures apart from old
 # ones.
 def main [
-    ...projects: string # Flake references or checkouts of the projects, the ones in projects.nuon by default.
+    ...projects: string # Flake references or checkouts of the projects, the ones in projects.nuon and projects.local.nuon by default.
     --before: string # Flake reference of the old baseline, the one in each project's flake.lock by default.
     --after: string # Flake reference of the new baseline, this working copy by default.
     --perf # Also compare how expensive evaluation is under the two baselines.
@@ -68,7 +68,13 @@ def main [
     --runs: int = 3 # Measurements of each baseline with --perf.
 ] {
     let root = $env.FILE_PWD | path dirname
-    let projects = if ($projects | is-empty) { open ($env.FILE_PWD | path join projects.nuon) } else { $projects }
+    let projects = if ($projects | is-empty) {
+        [projects.nuon projects.local.nuon]
+        | each {|file| $env.FILE_PWD | path join $file }
+        | where { path exists }
+        | each { open $in }
+        | flatten
+    } else { $projects }
     let after = $after | default $"git+file://($root)"
     let system = nix eval --raw --impure --expr builtins.currentSystem
 
