@@ -48,13 +48,14 @@
   };
 
   crateOverrides = pkgs.defaultCrateOverrides // settings.crateOverrides;
+  withBuildScriptProfile = import ./lib/build-script-profile.nix {inherit lib;};
   mkBuildRustCrate = cratePkgs:
-    (inputs.crate2nix.lib.buildRustCrateForPkgs cratePkgs).override {
+    withBuildScriptProfile ((inputs.crate2nix.lib.buildRustCrateForPkgs cratePkgs).override {
       stdenv = withMold cratePkgs.stdenv;
       rustc = rustToolchain;
       cargo = rustToolchain;
       defaultTargetCfgFromRustc = true;
-    };
+    });
   hostBuildRustCrate = mkBuildRustCrate pkgs;
   mkInternal = cargoProfile:
     {inherit (crateTable) crates workspaceMemberIds;}
