@@ -1,5 +1,5 @@
-# The crates of the workspace and everything Cargo.lock locks for it, in the shape of the crate table
-# of a Cargo.nix that crate2nix generates. Packages from the workspace come from their Cargo.toml;
+# The crates of the workspace and everything Cargo.lock locks for it, in the shape of crate2nix's
+# crate table. Packages from the workspace come from their Cargo.toml;
 # every other package comes from baseline.lock.
 {
   lib,
