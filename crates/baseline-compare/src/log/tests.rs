@@ -35,3 +35,12 @@ fn output_of_build_scripts_is_not_a_command() {
     let log = "[app 0.1.0] Running `not a command`\n     Running `rustc a.rs`\n";
     assert_eq!(parse(log).expect("parsed").len(), 1);
 }
+
+#[test]
+fn a_value_can_have_a_backtick_at_the_end_of_a_line() {
+    let log = "     Running `DESCRIPTION='uses `defer`\nlater' rustc a.rs`\n";
+    let commands = parse(log).expect("parsed");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].env["DESCRIPTION"], "uses `defer`\nlater");
+    assert_eq!(commands[0].args, ["a.rs"]);
+}

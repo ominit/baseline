@@ -53,6 +53,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "baseline-build"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "semver",
+ "serde_json",
+ "shlex",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "baseline-compare"
 version = "0.1.0"
 dependencies = [

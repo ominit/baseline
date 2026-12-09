@@ -112,6 +112,125 @@ fn key(
     )))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lto<'a> {
+    Run(Option<&'a str>),
+    Off,
+    OnlyBitcode,
+    ObjectAndBitcode,
+    OnlyObject,
+}
+
+impl Lto<'_> {
+    fn codegen(self) -> Vec<String> {
+        match self {
+            Lto::Run(None) => vec!["lto".to_owned()],
+            Lto::Run(Some(name)) => vec![format!("lto={name}")],
+            Lto::Off => vec!["lto=off".to_owned(), "embed-bitcode=no".to_owned()],
+            Lto::OnlyBitcode => vec!["linker-plugin-lto".to_owned()],
+            Lto::ObjectAndBitcode => Vec::new(),
+            Lto::OnlyObject => vec!["embed-bitcode=no".to_owned()],
+        }
+    }
+}
+
+fn for_host(unit: &Value) -> bool {
+    strings(&unit["target"]["kind"]) == ["custom-build"]
+        || strings(&unit["target"]["crate_types"]).contains(&"proc-macro")
+}
+
+fn crate_types(unit: &Value) -> Vec<&str> {
+    if matches!(unit["mode"].as_str(), Some("test" | "doctest")) {
+        vec!["bin"]
+    } else {
+        strings(&unit["target"]["crate_types"])
+    }
+}
+
+fn can_lto(crate_type: &str) -> bool {
+    matches!(crate_type, "bin" | "staticlib" | "cdylib")
+}
+
+fn needs_object(crate_types: &[&str]) -> bool {
+    crate_types.iter().any(|crate_type| {
+        can_lto(crate_type) || matches!(*crate_type, "dylib" | "cdylib" | "proc-macro")
+    })
+}
+
+fn lto_when_needs_object<'a>(crate_types: &[&str]) -> Lto<'a> {
+    if crate_types.iter().all(|crate_type| *crate_type == "dylib") {
+        Lto::OnlyObject
+    } else {
+        Lto::ObjectAndBitcode
+    }
+}
+
+/// The LTO setting of each unit, which cargo works out from the profiles of the units that link
+/// it, starting at the roots.
+fn ltos<'a>(units: &'a [Value], roots: &[usize]) -> io::Result<Vec<Option<Lto<'a>>>> {
+    let profile = |unit: &'a Value| unit["profile"]["lto"].as_str().unwrap_or("false");
+    let mut ltos: Vec<Option<Lto>> = vec![None; units.len()];
+    let mut pending: Vec<(usize, Lto)> = roots
+        .iter()
+        .map(|&root| {
+            let unit = &units[root];
+            let crate_types = strings(&unit["target"]["crate_types"]);
+            let lto = match profile(unit) {
+                "false" => Lto::OnlyObject,
+                "off" => Lto::Off,
+                _ if for_host(unit) => Lto::OnlyObject,
+                _ if needs_object(&crate_types) => lto_when_needs_object(&crate_types),
+                _ => Lto::OnlyBitcode,
+            };
+            (root, lto)
+        })
+        .collect();
+    while let Some((position, parent)) = pending.pop() {
+        let unit = units
+            .get(position)
+            .ok_or_else(|| invalid(format!("no unit {position}")))?;
+        let crate_types = crate_types(unit);
+        let lto = if for_host(unit) {
+            Lto::OnlyObject
+        } else if crate_types.iter().all(|crate_type| can_lto(crate_type)) {
+            match profile(unit) {
+                "false" => Lto::OnlyObject,
+                "true" => Lto::Run(None),
+                "off" => Lto::Off,
+                name => Lto::Run(Some(name)),
+            }
+        } else {
+            match (parent, needs_object(&crate_types)) {
+                (Lto::Run(_), false) => Lto::OnlyBitcode,
+                (Lto::Run(_) | Lto::OnlyBitcode, true) => lto_when_needs_object(&crate_types),
+                (Lto::Off, _) => Lto::Off,
+                _ => parent,
+            }
+        };
+        let merged = match (lto, ltos[position]) {
+            (lto, None) => lto,
+            (lto, Some(existing)) => {
+                let merged = match (lto, existing) {
+                    (Lto::OnlyBitcode, Lto::OnlyBitcode) => Lto::OnlyBitcode,
+                    (Lto::OnlyObject, Lto::OnlyObject) => Lto::OnlyObject,
+                    (Lto::Run(name), _) | (_, Lto::Run(name)) => Lto::Run(name),
+                    (Lto::Off, _) | (_, Lto::Off) => Lto::Off,
+                    _ => Lto::ObjectAndBitcode,
+                };
+                if merged == existing {
+                    continue;
+                }
+                merged
+            }
+        };
+        ltos[position] = Some(merged);
+        for dependency in dependencies(unit) {
+            pending.push((index(dependency)?, merged));
+        }
+    }
+    Ok(ltos)
+}
+
 /// The key of a unit's profile in `profiles`, adding the profile if it's new. A profile is named
 /// after the profile it comes from, since cargo adjusts the named profile for some units.
 fn profile(unit: &Value, profiles: &mut Map<String, Value>) -> io::Result<String> {
@@ -169,6 +288,7 @@ fn entry(
     unit: &Value,
     units: &[Value],
     keys: &[Option<String>],
+    lto: Option<Lto>,
     packages: &HashMap<String, Package>,
     profiles: &mut Map<String, Value>,
 ) -> io::Result<Value> {
@@ -190,6 +310,12 @@ fn entry(
         }
         if target["edition"] != package.edition.as_str() {
             entry.insert("edition".to_owned(), target["edition"].clone());
+        }
+        let lto = lto
+            .ok_or_else(|| invalid(format!("no root depends on {}", target["name"])))?
+            .codegen();
+        if lto != ["embed-bitcode=no"] {
+            entry.insert("lto".to_owned(), lto.into());
         }
     }
     if !strings(&unit["features"]).is_empty() {
@@ -253,6 +379,13 @@ pub fn graph(
             unit["platform"]
         )));
     }
+    let roots = graph["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(as_index)
+        .collect::<io::Result<Vec<_>>>()?;
+    let ltos = ltos(units, &roots)?;
     let host = host_units(units)?;
     let keys = units
         .iter()
@@ -261,21 +394,19 @@ pub fn graph(
         .collect::<io::Result<Vec<_>>>()?;
 
     let mut entries = Map::new();
-    for (unit, key) in units.iter().zip(&keys) {
+    for ((unit, key), lto) in units.iter().zip(&keys).zip(ltos) {
         if let Some(key) = key
             && entries
-                .insert(key.clone(), entry(unit, units, &keys, packages, profiles)?)
+                .insert(
+                    key.clone(),
+                    entry(unit, units, &keys, lto, packages, profiles)?,
+                )
                 .is_some()
         {
             return Err(invalid(format!("two units have the key {key}")));
         }
     }
-    let roots: Vec<&String> = graph["roots"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(as_index)
-        .collect::<io::Result<Vec<_>>>()?
+    let roots: Vec<&String> = roots
         .into_iter()
         .filter_map(|root| keys.get(root).and_then(Option::as_ref))
         .collect();

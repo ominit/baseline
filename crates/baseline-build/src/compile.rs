@@ -1,0 +1,415 @@
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::host::{self, Host};
+use crate::info::{self, Dep};
+use crate::invalid;
+use crate::output::LinkArgTarget;
+use crate::process::Process;
+use crate::unit::{Kind, Mode, Target, Unit};
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The debuginfo level of a profile, unless it has none.
+pub fn debuginfo(profile: &Value) -> Option<String> {
+    match &profile["debuginfo"] {
+        Value::Number(level) if level.as_u64() == Some(0) => None,
+        Value::Number(level) => Some(level.to_string()),
+        Value::String(level) if level == "none" => None,
+        Value::String(level) => Some(level.clone()),
+        _ => None,
+    }
+}
+
+/// The flags for a profile's optimization, panic, LTO, codegen units and debuginfo settings.
+fn codegen_args(profile: &Value, lto: &[String]) -> io::Result<Vec<String>> {
+    let mut args = Vec::new();
+    let opt_level = profile["opt_level"].as_str().unwrap_or("0");
+    if opt_level != "0" {
+        args.extend(["-C".to_owned(), format!("opt-level={opt_level}")]);
+    }
+    let panic = profile["panic"].as_str().unwrap_or("unwind");
+    if panic != "unwind" {
+        args.extend(["-C".to_owned(), format!("panic={panic}")]);
+    }
+    if panic == "immediate-abort" {
+        args.extend(["-Z".to_owned(), "unstable-options".to_owned()]);
+    }
+    for flag in lto {
+        args.extend(["-C".to_owned(), flag.clone()]);
+    }
+    if !profile["codegen_backend"].is_null() {
+        return Err(invalid(
+            "baseline doesn't support codegen-backend".to_owned(),
+        ));
+    }
+    if let Some(units) = profile["codegen_units"].as_u64() {
+        args.extend(["-C".to_owned(), format!("codegen-units={units}")]);
+    }
+    if let Some(level) = debuginfo(profile) {
+        args.extend(["-C".to_owned(), format!("debuginfo={level}")]);
+        if let Some(split) = profile["split_debuginfo"].as_str() {
+            args.extend(["-C".to_owned(), format!("split-debuginfo={split}")]);
+        }
+    }
+    if !matches!(profile["trim_paths"].as_str(), None | Some("none")) {
+        return Err(invalid("baseline doesn't support trim-paths".to_owned()));
+    }
+    Ok(args)
+}
+
+/// The flags for a profile's debug assertions and overflow checks, where they differ from what
+/// rustc does at the profile's opt-level.
+fn assertion_args(profile: &Value) -> Vec<&'static str> {
+    let optimized = profile["opt_level"].as_str().unwrap_or("0") != "0";
+    let debug_assertions = profile["debug_assertions"] == true;
+    let overflow_checks = profile["overflow_checks"] == true;
+    match (optimized, debug_assertions, overflow_checks) {
+        (true, true, true) => vec!["-C", "debug-assertions=on"],
+        (true, true, false) => vec!["-C", "debug-assertions=on", "-C", "overflow-checks=off"],
+        (true, false, true) => vec!["-C", "overflow-checks=on"],
+        (false, false, false) => vec!["-C", "debug-assertions=off"],
+        (false, false, true) => vec!["-C", "debug-assertions=off", "-C", "overflow-checks=on"],
+        (false, true, false) => vec!["-C", "overflow-checks=off"],
+        (true, false, false) | (false, true, true) => Vec::new(),
+    }
+}
+
+fn strip_args(profile: &Value) -> Vec<String> {
+    let strip = profile["strip"]
+        .as_object()
+        .and_then(|strip| strip.values().next())
+        .and_then(|inner| inner["Named"].as_str());
+    match strip {
+        Some(strip) => vec!["-C".to_owned(), format!("strip={strip}")],
+        None => Vec::new(),
+    }
+}
+
+fn applies_to(link_target: &LinkArgTarget, target: &Target, test: bool) -> bool {
+    match link_target {
+        LinkArgTarget::All => true,
+        LinkArgTarget::Cdylib => !test && target.crate_types.iter().any(|kind| kind == "cdylib"),
+        LinkArgTarget::Bin => target.kind == Kind::Bin,
+        LinkArgTarget::SingleBin(name) => target.kind == Kind::Bin && target.name == *name,
+        LinkArgTarget::Test => target.kind == Kind::Test,
+        LinkArgTarget::Bench => target.kind == Kind::Bench,
+        LinkArgTarget::Example => target.kind == Kind::Example && target.crate_types == ["bin"],
+    }
+}
+
+/// The files rustc writes for a unit, by crate type.
+fn files(target: &Target, test: bool, out: &Path, hash: &str) -> Vec<(String, PathBuf)> {
+    let name = target.crate_name();
+    let types = if test {
+        vec!["bin".to_owned()]
+    } else {
+        target.crate_types.clone()
+    };
+    types
+        .into_iter()
+        .map(|kind| {
+            let file = match kind.as_str() {
+                "bin" => format!("{name}-{hash}"),
+                "lib" | "rlib" => format!("lib{name}-{hash}.rlib"),
+                "staticlib" => format!("lib{name}-{hash}.a"),
+                _ => format!("lib{name}-{hash}.so"),
+            };
+            (kind, out.join(file))
+        })
+        .collect()
+}
+
+fn unique<T: Ord + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = BTreeSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.clone()))
+        .collect()
+}
+
+/// Compiles a unit with rustc, passing what cargo passes.
+pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
+    let config = Config::read(unit.config.as_deref())?;
+    let host = Host::read(&config)?;
+    let target = unit.target()?;
+    let deps = Dep::read(&unit.deps)?;
+    let test = unit.mode == Mode::Test;
+    let hash = info::hash(out);
+    let crate_name = target.crate_name();
+    let profile = &unit.profile;
+
+    let source = unit.dir.join(&target.path);
+    let (input, cwd) = match &unit.root {
+        Some(root) => (
+            source
+                .strip_prefix(root)
+                .map_err(|_| {
+                    invalid(format!(
+                        "{} is outside of {}",
+                        source.display(),
+                        root.display()
+                    ))
+                })?
+                .to_path_buf(),
+            root.clone(),
+        ),
+        None => (source, unit.dir.clone()),
+    };
+    let mut rustc = Process::new("rustc", cwd);
+    host::package_env(&mut rustc, unit);
+    if target.is_executable() {
+        rustc.env("CARGO_BIN_NAME", &target.name);
+    }
+    rustc.env("CARGO_CRATE_NAME", &crate_name);
+
+    rustc
+        .args(["--crate-name", &crate_name])
+        .arg(format!("--edition={}", target.edition))
+        .arg(input.to_string_lossy());
+    if !test {
+        for kind in &target.crate_types {
+            rustc.args(["--crate-type", kind]);
+        }
+    }
+    let upstream_objects = test
+        || target
+            .crate_types
+            .iter()
+            .any(|kind| !matches!(kind.as_str(), "lib" | "rlib"));
+    let embed_metadata = config.embed_metadata().unwrap_or(!host.nightly);
+    let separate_metadata = !embed_metadata
+        && unit.mode == Mode::Build
+        && matches!(target.kind, Kind::Lib | Kind::Example)
+        && target
+            .crate_types
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "dylib"));
+    if separate_metadata {
+        rustc.args(["--emit=dep-info,metadata,link", "-Z", "embed-metadata=no"]);
+    } else if upstream_objects || !embed_metadata {
+        rustc.arg("--emit=dep-info,link");
+    } else {
+        rustc.arg("--emit=dep-info,metadata,link");
+    }
+    let dylib = !test && target.crate_types.iter().any(|kind| kind == "dylib");
+    if (target.for_host() && target.kind != Kind::BuildScript) || (dylib && !unit.primary) {
+        rustc.args(["-C", "prefer-dynamic"]);
+    }
+    let lto = match unit.entry.get("lto") {
+        Some(lto) => strings(lto),
+        None => vec!["embed-bitcode=no".to_owned()],
+    };
+    rustc.args(codegen_args(profile, &lto)?);
+    rustc.args(unit.manifest.lint_flags.iter().cloned());
+    rustc.args(strings(&profile["rustflags"]));
+    rustc.args(assertion_args(profile));
+    if test && unit.manifest.harness(target.kind.name(), &target.name) {
+        rustc.arg("--test");
+        if matches!(profile["panic"].as_str(), Some("abort" | "immediate-abort")) {
+            rustc.args(["-Z", "panic-abort-tests"]);
+        }
+    } else if test {
+        rustc.args(["--cfg", "test"]);
+    }
+    for feature in unit.features() {
+        rustc.arg("--cfg").arg(format!("feature=\"{feature}\""));
+    }
+    let declared: Vec<String> = unit
+        .manifest
+        .features
+        .iter()
+        .map(|feature| format!("\"{feature}\""))
+        .collect();
+    rustc
+        .args(["--check-cfg", "cfg(docsrs,test)", "--check-cfg"])
+        .arg(format!("cfg(feature, values({}))", declared.join(", ")));
+    rustc
+        .arg("-C")
+        .arg(format!("metadata={hash}"))
+        .arg("-C")
+        .arg(format!("extra-filename=-{hash}"));
+    if profile["rpath"] == true {
+        rustc.args(["-C", "rpath"]);
+    }
+    rustc.arg("--out-dir").arg(out.to_string_lossy());
+    rustc.args(strip_args(profile));
+
+    let compiled: Vec<&Dep> = deps.iter().filter(|dep| !dep.is_run()).collect();
+    let runs: Vec<&Dep> = deps
+        .iter()
+        .filter(|dep| dep.is_run() && dep.package() == unit.package)
+        .collect();
+    let search_paths: Vec<String> = unique(
+        compiled
+            .iter()
+            .filter(|dep| dep.kind() != "build-script")
+            .flat_map(|dep| {
+                let mut paths = vec![dep.out.to_string_lossy().into_owned()];
+                if dep.info["procMacro"] != true {
+                    paths.extend(dep.strings("searchPaths").into_iter().map(str::to_owned));
+                }
+                paths
+            }),
+    );
+    for path in &search_paths {
+        rustc.arg("-L").arg(format!("dependency={path}"));
+    }
+    if let Some(run) = runs.first() {
+        rustc.env("OUT_DIR", run.info["outDir"].as_str().unwrap_or_default());
+    }
+    for dep in &compiled {
+        let name = unit.entry["externs"][&dep.key]
+            .as_str()
+            .or_else(|| dep.info["crateName"].as_str())
+            .unwrap_or_default();
+        for file in dep.strings("linkable") {
+            rustc.arg("--extern").arg(format!("{name}={file}"));
+        }
+    }
+    if target.crate_types.iter().any(|kind| kind == "proc-macro") {
+        rustc.args(["--extern", "proc_macro"]);
+    }
+    if matches!(target.kind, Kind::Test | Kind::Bench) {
+        for dep in &compiled {
+            if dep.kind() == "bin" && dep.package() == unit.package {
+                rustc.env(
+                    format!(
+                        "CARGO_BIN_EXE_{}",
+                        dep.info["name"].as_str().unwrap_or_default()
+                    ),
+                    dep.info["bin"].as_str().unwrap_or_default(),
+                );
+            }
+        }
+    }
+    if unit.root.is_none() {
+        rustc.args(["--cap-lints", "warn"]);
+    }
+    rustc.args(host.rustflags.iter().cloned());
+    if unit.primary {
+        rustc.env("CARGO_PRIMARY_PACKAGE", "1");
+    }
+    if matches!(target.kind, Kind::Test | Kind::Bench) {
+        rustc.env("CARGO_TARGET_TMPDIR", "/tmp");
+    }
+    rustc.arg("--force-warn=unused_crate_dependencies");
+
+    let mut to_link: Vec<String> = Vec::new();
+    if target.kind != Kind::BuildScript {
+        to_link.extend(
+            runs.iter()
+                .map(|run| run.out.to_string_lossy().into_owned()),
+        );
+    }
+    for dep in &compiled {
+        if dep.info["forHost"] != true && !dep.strings("linkable").is_empty() {
+            to_link.extend(dep.strings("toLink").into_iter().map(str::to_owned));
+        }
+    }
+    let to_link = unique(to_link);
+    let scripts = Dep::read(
+        &to_link
+            .iter()
+            .map(|path| (String::new(), PathBuf::from(path)))
+            .collect::<Vec<_>>(),
+    )?;
+    let mut library_paths: Vec<(bool, &str)> = scripts
+        .iter()
+        .flat_map(|script| {
+            let out_dir = script.info["outDir"].as_str().unwrap_or_default();
+            script.strings("libraryPaths").into_iter().map(move |path| {
+                let dir = path.split_once('=').map_or(path, |(_, dir)| dir);
+                (!dir.starts_with(out_dir), path)
+            })
+        })
+        .collect();
+    library_paths.sort_by_key(|(external, _)| *external);
+    for (_, path) in library_paths {
+        rustc.args(["-L", path]);
+    }
+    let pass_l_flag = target.kind == Kind::Lib || !unit.manifest.has_lib;
+    for script in &scripts {
+        let own = script.package() == unit.package;
+        if own && pass_l_flag {
+            for name in script.strings("libraryLinks") {
+                rustc.args(["-l", name]);
+            }
+        }
+        for (link_target, arg) in script.pairs("linkerArgs") {
+            let link_target = LinkArgTarget::from_json(link_target)?;
+            if applies_to(&link_target, &target, test)
+                && (own || link_target == LinkArgTarget::Cdylib)
+            {
+                rustc.arg("-C").arg(format!("link-arg={arg}"));
+            }
+        }
+    }
+    for run in &runs {
+        for cfg in run.strings("cfgs") {
+            rustc.args(["--cfg", cfg]);
+        }
+        for check_cfg in run.strings("checkCfgs") {
+            rustc.args(["--check-cfg", check_cfg]);
+        }
+        for (name, value) in run.pairs("env") {
+            rustc.env(name, value);
+        }
+    }
+
+    let line = rustc.line();
+    eprintln!("{line}");
+    fs::create_dir_all(out)?;
+    rustc.output(Stdio::inherit())?;
+
+    let files = files(&target, test, out, &hash);
+    let path = |kinds: &[&str]| -> Vec<String> {
+        files
+            .iter()
+            .filter(|(kind, _)| kinds.contains(&kind.as_str()))
+            .map(|(_, file)| file.to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut linkable = if target.is_linkable() && !test {
+        path(&["lib", "rlib", "dylib", "proc-macro"])
+    } else {
+        Vec::new()
+    };
+    if separate_metadata && !linkable.is_empty() {
+        linkable.push(
+            out.join(format!("lib{crate_name}-{hash}.rmeta"))
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    let info = json!({
+        "package": unit.package,
+        "kind": target.kind.name(),
+        "name": target.name,
+        "crateName": crate_name,
+        "forHost": target.for_host(),
+        "procMacro": target.crate_types.iter().any(|kind| kind == "proc-macro"),
+        "linkable": linkable,
+        "bin": path(&["bin"]).first(),
+        "searchPaths": search_paths,
+        "toLink": to_link,
+    });
+    info::write(out, &info, &line)
+}

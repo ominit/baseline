@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/baseline-build",
   "crates/baseline-compare",
   "crates/baseline-gen",
   "crates/baseline-lock",

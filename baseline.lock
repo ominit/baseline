@@ -1,5 +1,6 @@
 {
   "dirs": {
+    "baseline-build": "crates/baseline-build",
     "baseline-compare": "crates/baseline-compare",
     "baseline-gen": "crates/baseline-gen",
     "baseline-lock": "crates/baseline-lock"
@@ -69,12 +70,13 @@
     "test-d80b6c3b": {"debug_assertions":true,"debuginfo":2,"incremental":true,"lto":"false","opt_level":"0","overflow_checks":true,"panic":"unwind","rpath":false,"strip":{"deferred":"None"},"trim_paths":"none"}
   },
   "release": {
-    "roots": ["baseline-compare bin:baseline-compare","baseline-gen bin:baseline-gen","baseline-lock bin:baseline-lock"],
+    "roots": ["baseline-build bin:baseline-build","baseline-compare bin:baseline-compare","baseline-gen bin:baseline-gen","baseline-lock bin:baseline-lock"],
     "units": {
       "anstream@1.0.1 lib": {"deps":["anstyle-parse@1.0.1 lib","anstyle-query@1.1.6 lib","anstyle@1.0.15 lib","colorchoice@1.0.6 lib","is_terminal_polyfill@1.70.2 lib","utf8parse@0.2.2 lib"],"features":["auto","default","wincon"],"profile":"release-89f05f92"},
       "anstyle-parse@1.0.1 lib": {"deps":["utf8parse@0.2.2 lib"],"features":["default","utf8"],"profile":"release-89f05f92"},
       "anstyle-query@1.1.6 lib": {"profile":"release-89f05f92"},
       "anstyle@1.0.15 lib": {"features":["default","std"],"profile":"release-89f05f92"},
+      "baseline-build bin:baseline-build": {"deps":["clap@4.6.10 lib","semver@1.0.28 lib","serde_json@1.0.157 lib","shlex@2.0.1 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"release-89f05f92"},
       "baseline-compare bin:baseline-compare": {"deps":["clap@4.6.10 lib","shlex@2.0.1 lib"],"profile":"release-89f05f92"},
       "baseline-gen bin:baseline-gen": {"deps":["clap@4.6.10 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"release-89f05f92"},
       "baseline-lock bin:baseline-lock": {"deps":["clap@4.6.10 lib","semver@1.0.28 lib","serde_json@1.0.157 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"release-89f05f92"},
@@ -117,12 +119,13 @@
     }
   },
   "test": {
-    "roots": ["baseline-compare bin:baseline-compare test","baseline-gen bin:baseline-gen test","baseline-lock bin:baseline-lock test"],
+    "roots": ["baseline-build bin:baseline-build test","baseline-compare bin:baseline-compare test","baseline-gen bin:baseline-gen test","baseline-lock bin:baseline-lock test"],
     "units": {
       "anstream@1.0.1 lib": {"deps":["anstyle-parse@1.0.1 lib","anstyle-query@1.1.6 lib","anstyle@1.0.15 lib","colorchoice@1.0.6 lib","is_terminal_polyfill@1.70.2 lib","utf8parse@0.2.2 lib"],"features":["auto","default","wincon"],"profile":"test-7a6b7036"},
       "anstyle-parse@1.0.1 lib": {"deps":["utf8parse@0.2.2 lib"],"features":["default","utf8"],"profile":"test-7a6b7036"},
       "anstyle-query@1.1.6 lib": {"profile":"test-7a6b7036"},
       "anstyle@1.0.15 lib": {"features":["default","std"],"profile":"test-7a6b7036"},
+      "baseline-build bin:baseline-build test": {"deps":["clap@4.6.10 lib","semver@1.0.28 lib","serde_json@1.0.157 lib","shlex@2.0.1 lib","tempfile@3.27.0 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"test-d80b6c3b"},
       "baseline-compare bin:baseline-compare test": {"deps":["clap@4.6.10 lib","shlex@2.0.1 lib"],"profile":"test-d80b6c3b"},
       "baseline-gen bin:baseline-gen test": {"deps":["clap@4.6.10 lib","tempfile@3.27.0 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"test-d80b6c3b"},
       "baseline-lock bin:baseline-lock test": {"deps":["clap@4.6.10 lib","semver@1.0.28 lib","serde_json@1.0.157 lib","tempfile@3.27.0 lib","toml@1.2.3+spec-1.1.0 lib"],"profile":"test-d80b6c3b"},

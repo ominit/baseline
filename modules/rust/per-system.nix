@@ -99,8 +99,12 @@
   releaseWorkspace = mkWorkspace "release";
   devWorkspace = mkWorkspace "dev";
 
+  native = import ./lib/native-inputs.nix {
+    inherit lib crateOverrides;
+    lockFile = root + "/Cargo.lock";
+  };
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib rustToolchain src;
+    inherit lib rustToolchain src native;
     stdenv = withMold pkgs.stdenv;
     cargoArtifacts = import ./lib/cargo-artifacts.nix {
       inherit lib manifest root;
@@ -109,10 +113,6 @@
     cargoDeps = import ./lib/cargo-vendor.nix {
       inherit lib pkgs vendored;
       inherit (crateTable) gitCrates;
-      lockFile = root + "/Cargo.lock";
-    };
-    native = import ./lib/native-inputs.nix {
-      inherit lib crateOverrides;
       lockFile = root + "/Cargo.lock";
     };
   };
@@ -144,6 +144,13 @@
       makeBinaryWrapper ${lib.getExe (baselineTool "baseline-lock")} "$out/bin/baseline-lock" \
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
+
+  units = import ./lib/units.nix {
+    inherit lib pkgs root rustToolchain native;
+    stdenv = withMold pkgs.stdenv;
+    builder = baselineTool "baseline-build";
+    gitCheckouts = lib.listToAttrs (map (crate: lib.nameValuePair crate.source crate.checkout) crateTable.gitCrates);
+  };
 
   cargoCommands = mkCargoCheck {
     name = "cargo-commands";
@@ -226,6 +233,12 @@ in {
       treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs {
         BASELINE_LOCK_SOURCES = lockSources;
       };
+
+      units = pkgs.runCommand "baseline-units" {} ''
+        ${lib.getExe (baselineTool "baseline-compare")} ${cargoCommands}/release.log ${units.release.log}
+        ${lib.getExe (baselineTool "baseline-compare")} ${cargoCommands}/test.log ${units.test.log}
+        touch "$out"
+      '';
 
       clippy = mkCargoCheck {
         name = "clippy";

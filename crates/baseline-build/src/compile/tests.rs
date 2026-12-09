@@ -1,0 +1,110 @@
+use std::path::Path;
+
+use serde_json::json;
+
+use super::{applies_to, assertion_args, codegen_args, files, strip_args};
+use crate::output::LinkArgTarget;
+use crate::unit::{Kind, Target};
+
+fn release() -> serde_json::Value {
+    json!({"debug_assertions": false, "debuginfo": 0, "lto": "false", "opt_level": "3",
+           "overflow_checks": false, "panic": "unwind", "rpath": false,
+           "strip": {"resolved": {"Named": "debuginfo"}}, "trim_paths": "none"})
+}
+
+#[test]
+fn profiles_become_codegen_flags_like_cargo_passes_them() {
+    let embed = ["embed-bitcode=no".to_owned()];
+    assert_eq!(
+        codegen_args(&release(), &embed).expect("flags"),
+        ["-C", "opt-level=3", "-C", "embed-bitcode=no"]
+    );
+    let mut dev = release();
+    dev["opt_level"] = "0".into();
+    dev["debuginfo"] = "line-tables-only".into();
+    dev["codegen_units"] = 1.into();
+    dev["panic"] = "abort".into();
+    assert_eq!(
+        codegen_args(&dev, &["lto".to_owned()]).expect("flags"),
+        [
+            "-C",
+            "panic=abort",
+            "-C",
+            "lto",
+            "-C",
+            "codegen-units=1",
+            "-C",
+            "debuginfo=line-tables-only"
+        ]
+    );
+    dev["trim_paths"] = "all".into();
+    assert!(codegen_args(&dev, &embed).is_err());
+}
+
+#[test]
+fn assertions_are_only_passed_where_they_differ_from_the_opt_level() {
+    let mut profile = release();
+    assert!(assertion_args(&profile).is_empty());
+    profile["overflow_checks"] = true.into();
+    assert_eq!(assertion_args(&profile), ["-C", "overflow-checks=on"]);
+    profile["opt_level"] = "0".into();
+    assert_eq!(
+        assertion_args(&profile),
+        ["-C", "debug-assertions=off", "-C", "overflow-checks=on"]
+    );
+    profile["debug_assertions"] = true.into();
+    assert!(assertion_args(&profile).is_empty());
+}
+
+#[test]
+fn only_named_strip_settings_are_passed() {
+    assert_eq!(strip_args(&release()), ["-C", "strip=debuginfo"]);
+    assert!(strip_args(&json!({"strip": {"deferred": "None"}})).is_empty());
+}
+
+fn target(kind: Kind, name: &str, crate_types: &[&str]) -> Target {
+    Target {
+        kind,
+        name: name.to_owned(),
+        crate_types: crate_types.iter().map(|kind| (*kind).to_owned()).collect(),
+        path: String::new(),
+        edition: "2021".to_owned(),
+    }
+}
+
+#[test]
+fn link_arguments_reach_the_targets_they_name() {
+    let tool = target(Kind::Bin, "tool", &["bin"]);
+    let lib = target(Kind::Lib, "lib", &["cdylib", "rlib"]);
+    assert!(applies_to(
+        &LinkArgTarget::SingleBin("tool".to_owned()),
+        &tool,
+        false
+    ));
+    assert!(!applies_to(
+        &LinkArgTarget::SingleBin("other".to_owned()),
+        &tool,
+        false
+    ));
+    assert!(applies_to(&LinkArgTarget::Cdylib, &lib, false));
+    assert!(!applies_to(&LinkArgTarget::Cdylib, &lib, true));
+    assert!(!applies_to(&LinkArgTarget::Bin, &lib, false));
+    assert!(applies_to(&LinkArgTarget::All, &lib, true));
+}
+
+#[test]
+fn files_are_named_like_rustc_names_them() {
+    let out = Path::new("/out");
+    let lib = target(Kind::Lib, "my-lib", &["cdylib", "rlib"]);
+    assert_eq!(
+        files(&lib, false, out, "h"),
+        [
+            ("cdylib".to_owned(), out.join("libmy_lib-h.so")),
+            ("rlib".to_owned(), out.join("libmy_lib-h.rlib")),
+        ]
+    );
+    assert_eq!(
+        files(&lib, true, out, "h"),
+        [("bin".to_owned(), out.join("my_lib-h"))]
+    );
+}

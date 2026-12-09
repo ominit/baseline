@@ -206,3 +206,20 @@ fn units_for_another_platform_are_an_error() {
     units["units"][0]["platform"] = "aarch64-unknown-linux-gnu".into();
     assert!(graph(&units, &packages(&root), &mut Map::new()).is_err());
 }
+
+#[test]
+fn units_linked_into_a_binary_with_lto_only_carry_bitcode() {
+    let dir = workspace();
+    let root = dir.path().canonicalize().expect("canonical");
+    let mut units = build(&root);
+    for unit in units["units"].as_array_mut().expect("units") {
+        unit["profile"]["lto"] = "true".into();
+    }
+    let graph = graph(&units, &packages(&root), &mut Map::new()).expect("a graph");
+    let lto = |key: &str| graph["units"][key].get("lto").cloned();
+    assert_eq!(lto("app bin:app"), Some(json!(["lto"])));
+    assert_eq!(lto("dep@1.0.0 lib"), Some(json!(["linker-plugin-lto"])));
+    assert_eq!(lto("app build-script"), None);
+    assert_eq!(lto("dep@1.0.0 lib host"), None);
+    assert_eq!(lto("app build-script run"), None);
+}

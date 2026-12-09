@@ -24,18 +24,27 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
             rest = after;
             continue;
         }
-        let end = closing_backtick(after)
-            .ok_or_else(|| format!("no closing backtick after {}", excerpt(after)))?;
+        let end = closing_backtick(after).ok_or_else(|| {
+            format!(
+                "no closing backtick that ends a command after {}",
+                excerpt(after)
+            )
+        })?;
         commands.push(command(&after[..end])?);
         rest = &after[end + 1..];
     }
     Ok(commands)
 }
 
+/// The backtick that ends a command: the first at the end of a line after which what came before
+/// splits into words, since a quoted value can have a backtick at the end of one of its lines.
 fn closing_backtick(text: &str) -> Option<usize> {
     text.match_indices('`')
         .map(|(index, _)| index)
-        .find(|&index| matches!(text[index + 1..].chars().next(), None | Some('\n' | '\r')))
+        .find(|&index| {
+            matches!(text[index + 1..].chars().next(), None | Some('\n' | '\r'))
+                && shlex::split(&text[..index]).is_some()
+        })
 }
 
 fn command(text: &str) -> Result<Command, String> {
@@ -64,7 +73,7 @@ fn is_env_name(name: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|char| char == '_' || char.is_ascii_alphanumeric())
+        && chars.all(|char| matches!(char, '_' | '-') || char.is_ascii_alphanumeric())
 }
 
 fn excerpt(text: &str) -> String {
