@@ -1,5 +1,4 @@
 {
-  "format": 1,
   "git": {},
   "packages": {
     "anstream 1.0.1": {"dependencies":[{"name":"anstyle","version":"1.0.15"},{"name":"anstyle-parse","version":"1.0.1"},{"name":"anstyle-query","optional":true,"version":"1.1.6"},{"name":"colorchoice","version":"1.0.6"},{"name":"is_terminal_polyfill","version":"1.70.2"},{"name":"utf8parse","version":"0.2.2"},{"name":"anstyle-wincon","optional":true,"target":"cfg(windows)","version":"3.0.12"}],"edition":"2021","features":{"auto":["dep:anstyle-query"],"default":["auto","wincon"],"test":[],"wincon":["dep:anstyle-wincon"]},"lib":{"crateTypes":["lib"],"name":"anstream","path":"src/lib.rs"},"readme":"README.md","source":"registry+https://github.com/rust-lang/crates.io-index"},

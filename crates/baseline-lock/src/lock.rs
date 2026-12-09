@@ -4,7 +4,7 @@ mod package;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Map, Value, json};
@@ -12,13 +12,37 @@ use serde_json::{Map, Value, json};
 use self::cargo::Locked;
 
 pub const FILE: &str = "baseline.lock";
-const FORMAT: u64 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Current,
+    Unchanged,
     Written,
     Removed,
+}
+
+/// Crate sources that Nix fetched, for running without the network: a cargo config that points
+/// at vendored crates, and the checkout of each git source.
+pub struct Sources {
+    config: PathBuf,
+    checkouts: BTreeMap<String, PathBuf>,
+}
+
+impl Sources {
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        let checkouts = serde_json::from_str(&fs::read_to_string(dir.join("git.json"))?)
+            .map_err(|error| invalid(format!("{}: {error}", dir.join("git.json").display())))?;
+        Ok(Self {
+            config: dir.join("config.toml"),
+            checkouts,
+        })
+    }
+
+    fn checkout(&self, source: &str) -> io::Result<&Path> {
+        self.checkouts
+            .get(source)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| invalid(format!("no checkout of {source}")))
+    }
 }
 
 fn invalid(message: String) -> io::Error {
@@ -59,29 +83,6 @@ fn git_sources<'a>(external: &[&'a Locked]) -> BTreeSet<&'a str> {
         .collect()
 }
 
-fn is_current(existing: &Value, external: &[&Locked]) -> bool {
-    let (Some(packages), Some(git)) = (
-        existing["packages"].as_object(),
-        existing["git"].as_object(),
-    ) else {
-        return false;
-    };
-    let keys = keys(external);
-    existing["format"] == FORMAT
-        && packages.len() == keys.len()
-        && keys.iter().all(|(key, &index)| {
-            packages.get(key).is_some_and(|entry| {
-                let source = external[index].source.as_deref();
-                entry["source"].as_str() == source
-                    && (!source.is_some_and(|source| source.starts_with("git+"))
-                        || entry["dir"].is_string())
-            })
-        })
-        && git_sources(external)
-            .iter()
-            .all(|source| git.contains_key(*source))
-}
-
 fn run(command: &mut Command) -> io::Result<Vec<u8>> {
     let output = command.stderr(Stdio::inherit()).output()?;
     if !output.status.success() {
@@ -90,8 +91,9 @@ fn run(command: &mut Command) -> io::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn cargo_metadata(root: &Path) -> io::Result<Value> {
-    let stdout = run(Command::new("cargo")
+fn cargo_metadata(root: &Path, sources: Option<&Sources>) -> io::Result<Value> {
+    let mut command = Command::new("cargo");
+    command
         .args([
             "metadata",
             "--format-version",
@@ -100,7 +102,14 @@ fn cargo_metadata(root: &Path) -> io::Result<Value> {
             "--all-features",
         ])
         .arg("--manifest-path")
-        .arg(root.join("Cargo.toml")))?;
+        .arg(root.join("Cargo.toml"));
+    if let Some(sources) = sources {
+        command
+            .arg("--offline")
+            .arg("--config")
+            .arg(&sources.config);
+    }
+    let stdout = run(&mut command)?;
     serde_json::from_slice(&stdout).map_err(|error| invalid(format!("cargo metadata: {error}")))
 }
 
@@ -128,6 +137,7 @@ fn build(
     external: &[&Locked],
     metadata: &Value,
     previous_git: &Map<String, Value>,
+    sources: Option<&Sources>,
 ) -> io::Result<Value> {
     let mut by_identity = HashMap::new();
     for package in metadata["packages"].as_array().into_iter().flatten() {
@@ -148,7 +158,14 @@ fn build(
             .get(&(entry.name.as_str(), entry.version.as_str(), source))
             .ok_or_else(|| invalid(format!("cargo metadata has no package {key}")))?;
         let dependencies = cargo::resolve(locked, entry, package)?;
-        packages.insert(key, package::entry(package, source, dependencies)?);
+        let checkout = match sources {
+            Some(sources) if source.starts_with("git+") => Some(sources.checkout(source)?),
+            _ => None,
+        };
+        packages.insert(
+            key,
+            package::entry(package, source, dependencies, checkout)?,
+        );
     }
 
     let mut git = Map::new();
@@ -160,47 +177,50 @@ fn build(
         git.insert(source.to_owned(), Value::String(hash));
     }
 
-    Ok(json!({"format": FORMAT, "git": git, "packages": packages}))
+    Ok(json!({"git": git, "packages": packages}))
 }
 
 /// Writes baseline.lock next to Cargo.lock, with what evaluation needs to know about every
-/// package that doesn't come from the workspace. Does nothing when the file already lists the
-/// packages in Cargo.lock, so it only needs cargo and the network when they change.
-pub fn update(root: &Path) -> io::Result<Outcome> {
+/// package that doesn't come from the workspace. The hash of a git source already in the file is
+/// kept, so only a new git source is fetched.
+pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
     let locked = cargo::read(&fs::read_to_string(root.join("Cargo.lock"))?)?;
     let external: Vec<&Locked> = locked
         .iter()
         .filter(|package| package.source.is_some())
         .collect();
     let path = root.join(FILE);
-    let existing: Option<Value> = match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).ok(),
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
 
     if external.is_empty() {
-        if path.exists() {
+        if existing.is_some() {
             fs::remove_file(&path)?;
             return Ok(Outcome::Removed);
         }
-        return Ok(Outcome::Current);
-    }
-    if existing
-        .as_ref()
-        .is_some_and(|existing| is_current(existing, &external))
-    {
-        return Ok(Outcome::Current);
+        return Ok(Outcome::Unchanged);
     }
 
-    let metadata = cargo_metadata(root)?;
-    let empty = Map::new();
+    let metadata = cargo_metadata(root, sources)?;
     let previous_git = existing
-        .as_ref()
-        .and_then(|existing| existing["git"].as_object())
-        .unwrap_or(&empty);
-    let data = build(&locked, &external, &metadata, previous_git)?;
-    fs::write(&path, render(&data))?;
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|existing| existing["git"].as_object().cloned())
+        .unwrap_or_default();
+    let text = render(&build(
+        &locked,
+        &external,
+        &metadata,
+        &previous_git,
+        sources,
+    )?);
+    if existing.as_deref() == Some(text.as_str()) {
+        return Ok(Outcome::Unchanged);
+    }
+    fs::write(&path, text)?;
     Ok(Outcome::Written)
 }
 
@@ -220,12 +240,7 @@ fn render(data: &Value) -> String {
             format!("  \"{name}\": {{\n{}\n  }}", entries.join(",\n"))
         }
     };
-    format!(
-        "{{\n  \"format\": {},\n{},\n{}\n}}\n",
-        data["format"],
-        section("git"),
-        section("packages")
-    )
+    format!("{{\n{},\n{}\n}}\n", section("git"), section("packages"))
 }
 
 #[cfg(test)]

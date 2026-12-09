@@ -3,7 +3,7 @@ use std::fs;
 use serde_json::json;
 
 use super::cargo::{git_checkout, read, resolve};
-use super::{FILE, Outcome, is_current, keys, package, update};
+use super::{FILE, Outcome, keys, package, update};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -91,23 +91,6 @@ fn git_sources_are_fetched_at_their_rev_parameter_or_commit() {
 }
 
 #[test]
-fn a_current_file_is_left_alone_without_running_cargo() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(dir.path().join("Cargo.lock"), LOCK).expect("written");
-    let current = json!({"format": 1, "git": {}, "packages": {
-        "rand 0.7.3": {"source": CRATES_IO},
-        "rand 0.8.5": {"source": CRATES_IO},
-        "serde 1.0.200": {"source": CRATES_IO},
-    }});
-    fs::write(dir.path().join(FILE), current.to_string()).expect("written");
-    assert_eq!(update(dir.path()).expect("updated"), Outcome::Current);
-    assert_eq!(
-        fs::read_to_string(dir.path().join(FILE)).expect("read"),
-        current.to_string()
-    );
-}
-
-#[test]
 fn the_file_is_removed_when_every_package_is_in_the_workspace() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(
@@ -116,7 +99,7 @@ fn the_file_is_removed_when_every_package_is_in_the_workspace() {
     )
     .expect("written");
     fs::write(dir.path().join(FILE), "{}").expect("written");
-    assert_eq!(update(dir.path()).expect("updated"), Outcome::Removed);
+    assert_eq!(update(dir.path(), None).expect("updated"), Outcome::Removed);
     assert!(!dir.path().join(FILE).exists());
 }
 
@@ -147,7 +130,7 @@ fn package_targets_are_relative_to_the_package() {
         ],
     });
     assert_eq!(
-        package::entry(&package, CRATES_IO, Vec::new()).expect("an entry"),
+        package::entry(&package, CRATES_IO, Vec::new(), None).expect("an entry"),
         json!({
             "source": CRATES_IO,
             "edition": "2021",
@@ -162,7 +145,7 @@ fn package_targets_are_relative_to_the_package() {
 
 #[test]
 fn each_package_is_on_its_own_line() {
-    let data = json!({"format": 1, "git": {}, "packages": {
+    let data = json!({"git": {}, "packages": {
         "a 1.0.0": {"source": CRATES_IO, "edition": "2021"},
         "b 2.0.0": {"source": CRATES_IO, "edition": "2018"},
     }});
@@ -170,7 +153,7 @@ fn each_package_is_on_its_own_line() {
     assert_eq!(
         text,
         format!(
-            "{{\n  \"format\": 1,\n  \"git\": {{}},\n  \"packages\": {{\n    \"a 1.0.0\": {{\"edition\":\"2021\",\"source\":\"{CRATES_IO}\"}},\n    \"b 2.0.0\": {{\"edition\":\"2018\",\"source\":\"{CRATES_IO}\"}}\n  }}\n}}\n"
+            "{{\n  \"git\": {{}},\n  \"packages\": {{\n    \"a 1.0.0\": {{\"edition\":\"2021\",\"source\":\"{CRATES_IO}\"}},\n    \"b 2.0.0\": {{\"edition\":\"2018\",\"source\":\"{CRATES_IO}\"}}\n  }}\n}}\n"
         )
     );
     assert_eq!(
@@ -189,43 +172,66 @@ fn git_packages_record_their_directory_in_the_checkout() {
     let source = "git+https://example.com/repo#abc";
     let package = |manifest: &str| {
         json!({
+            "name": "pkg",
             "manifest_path": root.join(manifest),
             "edition": "2021",
             "targets": [],
         })
     };
     assert_eq!(
-        package::entry(&package("crates/pkg/Cargo.toml"), source, Vec::new()).expect("an entry")["dir"],
+        package::entry(&package("crates/pkg/Cargo.toml"), source, Vec::new(), None)
+            .expect("an entry")["dir"],
         "crates/pkg"
     );
     assert_eq!(
-        package::entry(&package("Cargo.toml"), source, Vec::new()).expect("an entry")["dir"],
+        package::entry(&package("Cargo.toml"), source, Vec::new(), None).expect("an entry")["dir"],
         "."
     );
     assert!(
-        package::entry(&package("crates/pkg/Cargo.toml"), CRATES_IO, Vec::new())
-            .expect("an entry")
-            .get("dir")
-            .is_none()
+        package::entry(
+            &package("crates/pkg/Cargo.toml"),
+            CRATES_IO,
+            Vec::new(),
+            None
+        )
+        .expect("an entry")
+        .get("dir")
+        .is_none()
     );
 }
 
 #[test]
-fn a_file_without_the_directory_of_a_git_package_is_not_current() {
-    let mut locked = read(LOCK).expect("parsed");
-    let source = "git+https://example.com/serde#abc";
-    locked[3].source = Some(source.to_owned());
-    let external: Vec<_> = locked.iter().filter(|p| p.source.is_some()).collect();
-    let file = |serde: serde_json::Value| {
-        json!({"format": 1, "git": {source: "hash"}, "packages": {
-            "rand 0.7.3": {"source": CRATES_IO},
-            "rand 0.8.5": {"source": CRATES_IO},
-            "serde 1.0.200": serde,
-        }})
+fn git_packages_are_found_in_a_checkout_from_nix() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let checkout = dir.path().join("checkout");
+    let vendored = dir.path().join("vendor/pkg-1.0.0");
+    let manifest = |dir: &std::path::Path, name: &str| {
+        fs::create_dir_all(dir).expect("created");
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n"),
+        )
+        .expect("written");
     };
-    assert!(!is_current(&file(json!({"source": source})), &external));
-    assert!(is_current(
-        &file(json!({"source": source, "dir": "serde"})),
-        &external
-    ));
+    manifest(&checkout, "other");
+    manifest(&checkout.join("crates/pkg"), "pkg");
+    manifest(&checkout.join("crates/pkg/tests/fixture"), "pkg");
+    manifest(&checkout.join(".git/pkg"), "pkg");
+    manifest(&vendored, "pkg");
+    let package = json!({
+        "name": "pkg",
+        "manifest_path": vendored.join("Cargo.toml"),
+        "edition": "2021",
+        "targets": [],
+    });
+    assert_eq!(
+        package::entry(
+            &package,
+            "git+https://example.com/repo#abc",
+            Vec::new(),
+            Some(&checkout)
+        )
+        .expect("an entry")["dir"],
+        "crates/pkg"
+    );
 }

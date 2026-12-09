@@ -2,11 +2,9 @@
   lib,
   pkgs,
   lockFile,
-  outputHashes,
+  vendored,
   gitCrates,
 }: let
-  vendored = pkgs.rustPlatform.importCargoLock {inherit lockFile outputHashes;};
-
   link = crate: let
     copy = ".git-checkouts/${crate.rev}";
     dir = lib.escapeShellArg (

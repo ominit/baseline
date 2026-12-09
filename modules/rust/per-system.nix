@@ -47,6 +47,17 @@
     inherit (cargoConfigLib) parseCfg evalCfg;
   };
 
+  vendored = pkgs.rustPlatform.importCargoLock {
+    lockFile = root + "/Cargo.lock";
+    inherit (crateTable) outputHashes;
+  };
+
+  lockSources = pkgs.runCommand "baseline-lock-sources" {} ''
+    mkdir "$out"
+    sed "s|^directory = .*|directory = \"${vendored}\"|" ${vendored}/.cargo/config.toml > "$out/config.toml"
+    cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.listToAttrs (map (crate: lib.nameValuePair crate.source "${crate.checkout}") crateTable.gitCrates)))} "$out/git.json"
+  '';
+
   crateOverrides = pkgs.defaultCrateOverrides // settings.crateOverrides;
   withBuildScriptProfile = import ./lib/build-script-profile.nix {inherit lib;};
   mkBuildRustCrate = cratePkgs:
@@ -95,8 +106,8 @@
       inherit (pkgs) formats runCommand;
     };
     cargoDeps = import ./lib/cargo-vendor.nix {
-      inherit lib pkgs;
-      inherit (crateTable) outputHashes gitCrates;
+      inherit lib pkgs vendored;
+      inherit (crateTable) gitCrates;
       lockFile = root + "/Cargo.lock";
     };
     native = import ./lib/native-inputs.nix {
@@ -193,12 +204,17 @@ in {
 
   treefmt.settings.formatter.baseline-lock = {
     command = lib.getExe baselineLock;
-    includes = ["Cargo.lock"];
+    includes = ["Cargo.lock" "baseline.lock"];
   };
+  treefmt.flakeCheck = false;
 
   checks =
     lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devWorkspace.members
     // {
+      treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs {
+        BASELINE_LOCK_SOURCES = lockSources;
+      };
+
       clippy = mkCargoCheck {
         name = "clippy";
         dependenciesCommand = ''

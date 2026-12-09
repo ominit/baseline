@@ -250,7 +250,7 @@ in {
       gitLocked);
   gitCrates =
     map (package: {
-      inherit (package) name version;
+      inherit (package) name version source;
       checkout = gitCheckout package.source;
       rev = lib.last (lib.splitString "#" package.source);
       dir = (description package).dir or (stale "no directory for ${package.name} ${package.version}");
