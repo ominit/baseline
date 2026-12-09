@@ -199,6 +199,26 @@ fn units_that_would_share_a_key_are_an_error() {
 }
 
 #[test]
+fn a_proc_macro_a_unit_depends_on_runs_in_the_build() {
+    let dir = workspace();
+    let root = dir.path().canonicalize().expect("canonical");
+    let mut app = unit(&root, APP, "bin", "app", "app/src/main.rs");
+    let mut dependency = unit(&root, DEP, "proc-macro", "dep", "dep/src/lib.rs");
+    dependency["target"]["crate_types"] = json!(["proc-macro"]);
+    let mut member = dependency.clone();
+    dependency["profile"]["opt_level"] = "0".into();
+    member["profile"]["opt_level"] = "z".into();
+    depend(&mut app, 1, "dep");
+    let units = json!({"version": 1, "units": [app, dependency, member], "roots": [0, 2]});
+    let graph = graph(&units, &packages(&root), &mut Map::new()).expect("a graph");
+    assert_eq!(
+        graph["units"]["app bin:app"]["deps"],
+        json!(["dep@1.0.0 lib host"])
+    );
+    assert_eq!(graph["roots"], json!(["app bin:app", "dep@1.0.0 lib"]));
+}
+
+#[test]
 fn units_for_another_platform_are_an_error() {
     let dir = workspace();
     let root = dir.path().canonicalize().expect("canonical");

@@ -3,11 +3,10 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::package::{LIB_KINDS, relative};
 use super::{intern, invalid};
 
 /// A package that units are compiled from: the key it has in the lock, its name and edition, and
@@ -17,6 +16,22 @@ pub struct Package {
     pub name: String,
     pub edition: String,
     pub dir: PathBuf,
+}
+
+const LIB_KINDS: [&str; 6] = ["lib", "cdylib", "dylib", "rlib", "staticlib", "proc-macro"];
+
+/// The path of a target's source relative to the directory of its package.
+fn relative(target: &Value, dir: &Path) -> io::Result<String> {
+    let path = Path::new(target["src_path"].as_str().unwrap_or_default()).canonicalize()?;
+    path.strip_prefix(dir)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|_| {
+            invalid(format!(
+                "{} is outside of {}",
+                path.display(),
+                dir.display()
+            ))
+        })
 }
 
 fn strings(value: &Value) -> Vec<&str> {
@@ -43,16 +58,22 @@ fn index(dependency: &Value) -> io::Result<usize> {
     as_index(&dependency["index"])
 }
 
-/// The units that are compiled to run during the build: everything a build script or a proc-macro
-/// depends on.
+fn is_proc_macro(unit: &Value) -> bool {
+    strings(&unit["target"]["crate_types"]).contains(&"proc-macro")
+}
+
+/// The units that are compiled to run during the build: the proc-macros other units depend on, and
+/// everything a build script or a proc-macro depends on.
 fn host_units(units: &[Value]) -> io::Result<BTreeSet<usize>> {
     let mut pending = Vec::new();
     for unit in units {
         let target = &unit["target"];
         let build_script = strings(&target["kind"]) == ["custom-build"] && unit["mode"] == "build";
-        if build_script || strings(&target["crate_types"]).contains(&"proc-macro") {
-            for dependency in dependencies(unit) {
-                pending.push(index(dependency)?);
+        for dependency in dependencies(unit) {
+            let index = index(dependency)?;
+            let proc_macro = units.get(index).is_some_and(is_proc_macro);
+            if build_script || is_proc_macro(unit) || proc_macro {
+                pending.push(index);
             }
         }
     }

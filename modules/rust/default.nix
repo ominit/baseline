@@ -53,10 +53,46 @@ in {
             description = "rust-overlay's toolchains, for toolchains other than the workspace's.";
           };
 
-          crateOverrides = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.functionTo (lib.types.attrsOf lib.types.anything));
+          buildInputs = lib.mkOption {
+            type = lib.types.listOf lib.types.package;
+            default = [];
+            description = "Libraries the build of every crate gets.";
+          };
+
+          nativeBuildInputs = lib.mkOption {
+            type = lib.types.listOf lib.types.package;
+            default = [];
+            description = "Programs on the PATH of the build of every crate.";
+          };
+
+          env = lib.mkOption {
+            type = lib.types.attrsOf lib.types.str;
             default = {};
-            description = "buildRustCrate overrides by crate name, applied over nixpkgs' defaultCrateOverrides.";
+            description = "Environment variables of the build of every crate.";
+          };
+
+          crates = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.submodule {
+              options = {
+                buildInputs = lib.mkOption {
+                  type = lib.types.listOf lib.types.package;
+                  default = [];
+                  description = "Libraries the crate's build gets.";
+                };
+                nativeBuildInputs = lib.mkOption {
+                  type = lib.types.listOf lib.types.package;
+                  default = [];
+                  description = "Programs on the PATH of the crate's build.";
+                };
+                env = lib.mkOption {
+                  type = lib.types.attrsOf lib.types.str;
+                  default = {};
+                  description = "Environment variables of the crate's build.";
+                };
+              };
+            });
+            default = {};
+            description = "Build inputs by crate name, which only that crate's builds get. The dev shell and cargo's checks get those of every crate.";
           };
 
           tests = lib.mkOption {

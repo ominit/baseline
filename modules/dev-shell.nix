@@ -10,6 +10,12 @@
         default = [];
         description = "Packages in the default dev shell.";
       };
+      buildInputs = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [];
+        internal = true;
+        description = "Libraries of the default dev shell.";
+      };
       env = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = {};
@@ -32,7 +38,7 @@
     cfg = config.baseline.devShell;
   in {
     devShells.default = lib.mkDefault ((pkgs.mkShell.override {inherit (cfg) stdenv;}) {
-      inherit (cfg) packages env;
+      inherit (cfg) packages buildInputs env;
     });
   };
 }

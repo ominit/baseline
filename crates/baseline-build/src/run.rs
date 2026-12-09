@@ -109,6 +109,7 @@ pub fn run(unit: &Unit, out: &Path) -> io::Result<()> {
         }
     }
 
+    process.env_defaults(&host.env);
     let line = process.line();
     eprintln!("{line}");
     let stdout = process.output(Stdio::piped())?.stdout;

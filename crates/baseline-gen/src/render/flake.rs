@@ -88,7 +88,7 @@ pub fn flake(workspace: &Workspace, release: &Resolved, baseline: &str) -> Strin
     let packages = outputs(workspace, release, |index, output| match output {
         Output::Bin(bin) => format!("\"${{crates.\"{}\"}}/bin/{bin}\"", name(index)),
         Output::Cdylib => format!(
-            "\"${{crates.\"{}\".lib}}/lib/lib{}.so\"",
+            "\"${{crates.\"{}\"}}/lib/lib{}.so\"",
             name(index),
             ident(index)
         ),

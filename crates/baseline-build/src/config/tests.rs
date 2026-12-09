@@ -51,7 +51,8 @@ fn config_with_target() -> Config {
 
 #[test]
 fn settings_baseline_can_not_apply_are_an_error() {
-    assert!(config("[env]\nKEY = \"value\"\n").is_err());
+    assert!(config("[env]\nKEY = { value = \"dir\", relative = true }\n").is_err());
+    assert!(config("[env]\nCARGO_HOME = \"home\"\n").is_err());
     assert!(config("[target.'cfg(unix)']\nlinker = \"clang\"\n").is_err());
     assert!(config("[registry]\nglobal-min-publish-age = \"7 days\"\n").is_ok());
 }
@@ -60,4 +61,23 @@ fn settings_baseline_can_not_apply_are_an_error() {
 fn no_config_has_no_flags() {
     let config = Config::read(None).expect("a config");
     assert!(config.rustflags(TRIPLE, &unix()).expect("flags").is_empty());
+}
+
+#[test]
+fn env_only_overrides_what_is_set_when_forced() {
+    let config = config(
+        "[env]\n\
+         PLAIN = \"plain\"\n\
+         SET = \"config\"\n\
+         FORCED = { value = \"forced\", force = true }\n",
+    )
+    .expect("a config");
+    let env = config.env(|name| matches!(name, "SET" | "FORCED"));
+    assert_eq!(
+        env.into_iter().collect::<Vec<_>>(),
+        [
+            ("FORCED".to_owned(), "forced".to_owned()),
+            ("PLAIN".to_owned(), "plain".to_owned()),
+        ]
+    );
 }

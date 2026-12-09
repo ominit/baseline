@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -38,7 +41,18 @@ impl Process {
         self
     }
 
-    /// The line `cargo -vv` prints for the process.
+    /// Sets each variable of `env` that isn't set yet.
+    pub fn env_defaults(&mut self, env: &BTreeMap<String, String>) -> &mut Self {
+        for (name, value) in env {
+            self.env
+                .entry(name.clone())
+                .or_insert_with(|| value.clone());
+        }
+        self
+    }
+
+    /// The line `cargo -vv` prints for the process, without the control characters that cargo's
+    /// output drops.
     pub fn line(&self) -> String {
         let quote = |word: &str| {
             shlex::try_quote(word).map_or_else(|_| word.to_owned(), |word| word.into_owned())
@@ -51,6 +65,9 @@ impl Process {
             .chain(self.args.iter().map(|arg| quote(arg)))
             .collect();
         format!("     Running `{}`", words.join(" "))
+            .chars()
+            .filter(|char| !char.is_ascii_control() || char.is_ascii_whitespace())
+            .collect()
     }
 
     pub fn output(&self, stdout: Stdio) -> io::Result<Output> {

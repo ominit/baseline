@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -143,6 +143,35 @@ fn unique<T: Ord + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
         .into_iter()
         .filter(|item| seen.insert(item.clone()))
         .collect()
+}
+
+/// The environment cargo runs a test executable in. The runner sets the package directory to a
+/// writable copy of it.
+fn test_env(
+    unit: &Unit,
+    host: &Host,
+    runs: &[&Dep],
+    compiled: &[&Dep],
+    native_dirs: Vec<String>,
+) -> io::Result<BTreeMap<String, String>> {
+    let mut process = Process::new("", unit.dir.clone());
+    let mut search_path = native_dirs;
+    search_path.extend(
+        compiled
+            .iter()
+            .filter(|dep| dep.pairs("files").iter().any(|(kind, _)| *kind == "dylib"))
+            .map(|dep| dep.out.to_string_lossy().into_owned()),
+    );
+    search_path.push(host.target_libdir()?);
+    process.env(host::DYLIB_PATH, search_path.join(":"));
+    for run in runs {
+        for (name, value) in run.pairs("env") {
+            process.env(name, value);
+        }
+    }
+    host::package_env(&mut process, unit);
+    process.env_defaults(&host.env);
+    Ok(process.env)
 }
 
 /// Compiles a unit with rustc, passing what cargo passes.
@@ -288,16 +317,22 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         rustc.args(["--extern", "proc_macro"]);
     }
     if matches!(target.kind, Kind::Test | Kind::Bench) {
-        for dep in &compiled {
-            if dep.kind() == "bin" && dep.package() == unit.package {
-                rustc.env(
-                    format!(
-                        "CARGO_BIN_EXE_{}",
-                        dep.info["name"].as_str().unwrap_or_default()
-                    ),
-                    dep.info["bin"].as_str().unwrap_or_default(),
-                );
-            }
+        let mut bins: BTreeMap<&str, String> = compiled
+            .iter()
+            .filter(|dep| dep.kind() == "bin" && dep.package() == unit.package)
+            .map(|dep| {
+                (
+                    dep.info["name"].as_str().unwrap_or_default(),
+                    dep.info["bin"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        for name in unit.manifest.declared_bins() {
+            bins.entry(name)
+                .or_insert_with(|| out.join(name).to_string_lossy().into_owned());
+        }
+        for (name, path) in bins {
+            rustc.env(format!("CARGO_BIN_EXE_{name}"), path);
         }
     }
     if unit.root.is_none() {
@@ -342,6 +377,15 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         })
         .collect();
     library_paths.sort_by_key(|(external, _)| *external);
+    let native_dirs: Vec<String> = library_paths
+        .iter()
+        .filter(|(external, _)| !external)
+        .map(|(_, path)| {
+            path.split_once('=')
+                .map_or(*path, |(_, dir)| dir)
+                .to_owned()
+        })
+        .collect();
     for (_, path) in library_paths {
         rustc.args(["-L", path]);
     }
@@ -374,6 +418,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         }
     }
 
+    rustc.env_defaults(&host.env);
     let line = rustc.line();
     eprintln!("{line}");
     fs::create_dir_all(out)?;
@@ -399,6 +444,11 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
                 .into_owned(),
         );
     }
+    let env = if test {
+        test_env(unit, &host, &runs, &compiled, native_dirs)?
+    } else {
+        BTreeMap::new()
+    };
     let info = json!({
         "package": unit.package,
         "kind": target.kind.name(),
@@ -408,8 +458,13 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         "procMacro": target.crate_types.iter().any(|kind| kind == "proc-macro"),
         "linkable": linkable,
         "bin": path(&["bin"]).first(),
+        "files": files
+            .iter()
+            .map(|(kind, file)| json!([kind, file.to_string_lossy()]))
+            .collect::<Vec<_>>(),
         "searchPaths": search_paths,
         "toLink": to_link,
+        "testEnv": env,
     });
     info::write(out, &info, &line)
 }

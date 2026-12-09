@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -10,7 +11,7 @@ use toml::{Table, Value};
 use crate::cfg::{self, Cfg};
 use crate::invalid;
 
-const UNSUPPORTED: [&str; 4] = ["env", "build.target", "build.rustc-wrapper", "build.rustc"];
+const UNSUPPORTED: [&str; 3] = ["build.target", "build.rustc-wrapper", "build.rustc"];
 
 fn flags(value: &Value) -> io::Result<Vec<String>> {
     match value {
@@ -36,6 +37,7 @@ fn get<'a>(table: &'a Table, path: &str) -> Option<&'a Value> {
 /// The settings of a workspace's `.cargo/config.toml` that reach rustc.
 pub struct Config {
     table: Table,
+    env: Vec<(String, String, bool)>,
 }
 
 impl Config {
@@ -69,7 +71,69 @@ impl Config {
                 }
             }
         }
-        Ok(Config { table })
+        let env = Self::read_env(&table)?;
+        Ok(Config { table, env })
+    }
+
+    fn read_env(table: &Table) -> io::Result<Vec<(String, String, bool)>> {
+        let Some(env) = table.get("env") else {
+            return Ok(Vec::new());
+        };
+        let env = env
+            .as_table()
+            .ok_or_else(|| invalid(format!("env in .cargo/config.toml is {env}")))?;
+        env.iter()
+            .map(|(name, value)| {
+                if matches!(
+                    name.as_str(),
+                    "CARGO_HOME" | "RUSTUP_HOME" | "RUSTUP_TOOLCHAIN"
+                ) {
+                    return Err(invalid(format!(
+                        "setting {name} in the env of .cargo/config.toml isn't supported"
+                    )));
+                }
+                let (value, force) = match value {
+                    Value::String(value) => (value.as_str(), false),
+                    Value::Table(options) => {
+                        if options.get("relative").and_then(Value::as_bool) == Some(true) {
+                            return Err(invalid(format!(
+                                "baseline doesn't support env.{name}.relative in .cargo/config.toml"
+                            )));
+                        }
+                        let value =
+                            options
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    invalid(format!(
+                                        "env.{name} in .cargo/config.toml has no value"
+                                    ))
+                                })?;
+                        let force = options
+                            .get("force")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        (value, force)
+                    }
+                    other => {
+                        return Err(invalid(format!(
+                            "env.{name} in .cargo/config.toml is {other}"
+                        )));
+                    }
+                };
+                Ok((name.clone(), value.to_owned(), force))
+            })
+            .collect()
+    }
+
+    /// The variables of `[env]` that cargo gives the processes it runs, when `is_set` says which
+    /// variables cargo itself runs with. A variable that's set wins unless the config forces it.
+    pub fn env(&self, is_set: impl Fn(&str) -> bool) -> BTreeMap<String, String> {
+        self.env
+            .iter()
+            .filter(|(name, _, force)| *force || !is_set(name))
+            .map(|(name, value, _)| (name.clone(), value.clone()))
+            .collect()
     }
 
     /// Whether `[unstable] embed-metadata` says if rustc embeds metadata in libraries.

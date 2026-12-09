@@ -11,20 +11,14 @@
   settings = config.baseline.rust;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
-  crate2nixLib = "${inputs.crate2nix}/crate2nix/templates/nix/crate2nix";
-  cargoConfigLib = import "${crate2nixLib}/cargo-config.nix" {inherit lib;};
   withMold = stdenv:
     if stdenv.hostPlatform.isLinux
     then pkgs.stdenvAdapters.useMoldLinker stdenv
     else stdenv;
+  inherit (config.baseline.devShell) stdenv;
 
   manifest = lib.importTOML (root + "/Cargo.toml");
   memberPaths = manifest.workspace.members;
-  procMacroMembers = lib.concatMap (path: let
-    member = lib.importTOML (root + "/${path}/Cargo.toml");
-  in
-    lib.optional (member.lib.proc-macro or false) member.package.name)
-  memberPaths;
 
   src = lib.fileset.toSource {
     inherit root;
@@ -41,82 +35,52 @@
     );
   };
 
-  crateTable = import ./lib/crates {
-    inherit lib pkgs root;
-    inherit (mkInternal "release") sourceFilter;
-    inherit (cargoConfigLib) parseCfg evalCfg;
-    configProfiles = cargoConfigLib.tableOf "profile" (mkInternal "release").dotCargoConfigResolved.settings;
-  };
+  data = lib.importJSON (root + "/baseline.lock");
+  locked = (lib.importTOML (root + "/Cargo.lock")).package;
+  stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
+  git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
 
   vendored = pkgs.rustPlatform.importCargoLock {
     lockFile = root + "/Cargo.lock";
-    inherit (crateTable) outputHashes;
+    inherit (git) outputHashes;
   };
 
   lockSources = pkgs.runCommand "baseline-lock-sources" {} ''
     mkdir "$out"
     sed "s|^directory = .*|directory = \"${vendored}\"|" ${vendored}/.cargo/config.toml > "$out/config.toml"
-    cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.listToAttrs (map (crate: lib.nameValuePair crate.source "${crate.checkout}") crateTable.gitCrates)))} "$out/git.json"
+    cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.mapAttrs (_: toString) git.checkouts))} "$out/git.json"
   '';
 
-  crateOverrides = pkgs.defaultCrateOverrides // settings.crateOverrides;
-  withBuildScriptProfile = import ./lib/build-script-profile.nix {inherit lib;};
-  mkBuildRustCrate = cratePkgs:
-    withBuildScriptProfile ((inputs.crate2nix.lib.buildRustCrateForPkgs cratePkgs).override {
-      stdenv = withMold cratePkgs.stdenv;
-      rustc = rustToolchain;
-      cargo = rustToolchain;
-      defaultTargetCfgFromRustc = true;
-    });
-  hostBuildRustCrate = mkBuildRustCrate pkgs;
-  mkInternal = cargoProfile:
-    {inherit (crateTable) crates workspaceMemberIds;}
-    // import "${crate2nixLib}/default.nix" {
-      inherit lib pkgs cargoProfile;
-      inherit (pkgs) fetchurl stdenv defaultCrateOverrides;
-      inherit (crateTable) crates workspaceMemberIds profilesFromCargoToml resolverVersion;
-      buildRustCrate = null;
-      buildRustCrateForPkgs = cratePkgs:
-        if cratePkgs.stdenv.hostPlatform.config == pkgs.stdenv.hostPlatform.config
-        then hostBuildRustCrate
-        else mkBuildRustCrate cratePkgs;
-      strictDeprecation = false;
-      rootFeatures = ["default"];
-      featureUnification = "workspace";
-      applyCargoProfiles = true;
-      cargoProfileDefaults = true;
-      dotCargoConfig = true;
-      dotCargoConfigDirs = [root];
-      dotCargoConfigLib = cargoConfigLib;
-    };
-  mkWorkspace = cargoProfile:
-    import ./lib/workspace.nix {
-      inherit lib crateOverrides;
-      inherit (pkgs) stdenv;
-      inherit (crateTable) workspaceMembers;
-      internal = mkInternal cargoProfile;
-    };
-  releaseWorkspace = mkWorkspace "release";
-  devWorkspace = mkWorkspace "dev";
-
-  native = import ./lib/native-inputs.nix {
-    inherit lib crateOverrides;
-    lockFile = root + "/Cargo.lock";
+  inputsOf = name: let
+    crate = settings.crates.${name} or {};
+  in {
+    buildInputs = settings.buildInputs ++ crate.buildInputs or [];
+    nativeBuildInputs = settings.nativeBuildInputs ++ crate.nativeBuildInputs or [];
+    env = settings.env // crate.env or {};
   };
+  allInputs = let
+    crates = builtins.attrValues settings.crates;
+  in {
+    buildInputs = lib.unique (settings.buildInputs ++ lib.concatMap (crate: crate.buildInputs) crates);
+    nativeBuildInputs = lib.unique (settings.nativeBuildInputs ++ lib.concatMap (crate: crate.nativeBuildInputs) crates);
+    env = lib.foldl' (env: crate: env // crate.env) settings.env crates;
+  };
+
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib rustToolchain src native;
-    stdenv = withMold pkgs.stdenv;
+    inherit lib rustToolchain src stdenv;
+    native = allInputs;
     cargoArtifacts = import ./lib/cargo-artifacts.nix {
       inherit lib manifest root;
       inherit (pkgs) formats runCommand;
     };
     cargoDeps = import ./lib/cargo-vendor.nix {
       inherit lib pkgs vendored;
-      inherit (crateTable) gitCrates;
+      gitCrates = git.crates;
       lockFile = root + "/Cargo.lock";
     };
   };
-  vmTest = import ./lib/vm-test.nix {inherit lib pkgs;};
+  runTests = import ./lib/run-tests.nix {inherit lib pkgs;};
+  vmTest = import ./lib/vm-test.nix {inherit pkgs runTests;};
 
   baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
   baselineTool = pname:
@@ -146,10 +110,8 @@
     '';
 
   units = import ./lib/units.nix {
-    inherit lib pkgs root rustToolchain native;
-    stdenv = withMold pkgs.stdenv;
+    inherit lib pkgs stdenv root rustToolchain data locked git stale inputsOf;
     builder = baselineTool "baseline-build";
-    gitCheckouts = lib.listToAttrs (map (crate: lib.nameValuePair crate.source crate.checkout) crateTable.gitCrates);
   };
 
   cargoCommands = mkCargoCheck {
@@ -169,55 +131,49 @@
     env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
     vm = test.vm or false;
   };
-  testBinaries = lib.mapAttrs (_: member: member.buildTests) devWorkspace.members;
+  testBinaries = lib.mapAttrs (_: member: member.testBinaries) units.members;
 
-  mkTestCheck = name: member: let
+  mkTestCheck = name: binaries: let
     test = testSettings name;
-    preRun = lib.concatLines (lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}") test.env) + devWorkspace.cargoConfigEnv;
   in
     if test.vm
     then
       vmTest {
         name = "test-${name}";
-        binaries = testBinaries.${name};
-        inherit (test) inputs;
-        inherit preRun;
-      }
-    else if lib.elem name procMacroMembers
-    then
-      mkCargoCheck {
-        name = "test-${name}";
-        nativeBuildInputs = [pkgs.cargo-nextest] ++ test.inputs;
-        inherit (test) env;
-        command = ''
-          cargo nextest run -p ${lib.escapeShellArg name} --no-tests=pass
-        '';
+        inherit binaries;
+        inherit (test) inputs env;
       }
     else
-      member.runTests {
-        inherit (test) inputs;
-        inherit preRun;
-      };
+      pkgs.runCommand "test-${name}" {
+        nativeBuildInputs = test.inputs;
+        inherit (test) env;
+      } ''
+        ${runTests} ${binaries}
+        touch "$out"
+      '';
 
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
   baseline = {
-    crates = lib.mapAttrs (_: member: member.build) releaseWorkspace.members;
+    crates = lib.mapAttrs (_: member: member.build) units.members;
     inherit testBinaries cargoCommands;
     rust = {
       toolchain = rustToolchain;
       inherit rustBin;
+      nativeBuildInputs = [pkgs.pkg-config];
     };
     devShell = {
       stdenv = lib.mkDefault (withMold pkgs.clangStdenv);
-      packages = [
-        pkgs.cargo-autoinherit
-        pkgs.cargo-nextest
-        pkgs.just
-        pkgs.pkg-config
-        pkgs.rust-analyzer
-        rustToolchain
-      ];
+      packages =
+        [
+          pkgs.cargo-autoinherit
+          pkgs.cargo-nextest
+          pkgs.just
+          pkgs.rust-analyzer
+          rustToolchain
+        ]
+        ++ allInputs.nativeBuildInputs;
+      inherit (allInputs) buildInputs env;
     };
   };
 
@@ -228,7 +184,7 @@ in {
   treefmt.flakeCheck = false;
 
   checks =
-    lib.mapAttrs' (name: member: lib.nameValuePair "test-${name}" (mkTestCheck name member)) devWorkspace.members
+    lib.mapAttrs' (name: binaries: lib.nameValuePair "test-${name}" (mkTestCheck name binaries)) testBinaries
     // {
       treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs {
         BASELINE_LOCK_SOURCES = lockSources;

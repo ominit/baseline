@@ -5,12 +5,13 @@
   root,
   rustToolchain,
   builder,
-  native,
-  gitCheckouts,
+  data,
+  locked,
+  git,
+  stale,
+  inputsOf,
 }: let
-  data = lib.importJSON (root + "/baseline.lock");
-  byVersion = lib.groupBy (package: "${package.name}@${package.version}") (lib.importTOML (root + "/Cargo.lock")).package;
-  stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
+  byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
 
   cargoConfig = lib.findFirst builtins.pathExists null [
     (root + "/.cargo/config.toml")
@@ -26,6 +27,8 @@
       };
 
   packageOf = key: builtins.head (lib.splitString " " key);
+  # The name in a package key: `name`, `name@version` or `source#name@version`.
+  nameOf = package: builtins.elemAt (builtins.match "(.*#)?([^@#]*)(@.*)?" package) 1;
 
   registrySource = package: let
     tarball = pkgs.fetchurl {
@@ -53,10 +56,9 @@
       then "${src}"
       else "${src}/${dir}";
     root = "${src}";
+    store = "${src}";
   };
 
-  # The source of the package a unit key starts with: `name` for a package from a path, else
-  # `name@version`, after `source#` when that alone isn't unique.
   source = key: let
     prefixed = builtins.match "(.*)#([^#]*)" key;
     sourceId =
@@ -80,17 +82,21 @@
     if nameVersion == null || sourceId == "path"
     then pathSource dir
     else if package.source == "registry+https://github.com/rust-lang/crates.io-index"
-    then {
+    then rec {
       dir = "${registrySource package}";
       root = null;
+      store = dir;
     }
     else if lib.hasPrefix "git+" package.source
-    then {
+    then let
+      checkout = git.checkouts.${package.source} or (stale "no hash for ${package.source}");
+    in {
       dir =
         if dir == "."
-        then "${gitCheckouts.${package.source}}"
-        else "${gitCheckouts.${package.source}}/${dir}";
+        then "${checkout}"
+        else "${checkout}/${dir}";
       root = null;
+      store = "${checkout}";
     }
     else throw "baseline: ${key} comes from ${package.source}, which baseline can't fetch";
 
@@ -100,6 +106,7 @@
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
     units = lib.mapAttrs (key: entry: let
       package = packageOf key;
+      inputs = inputsOf (nameOf package);
     in
       stdenv.mkDerivation {
         name = lib.strings.sanitizeDerivationName key;
@@ -108,8 +115,8 @@
         dontInstall = true;
         dontFixup = true;
         strictDeps = true;
-        nativeBuildInputs = [rustToolchain] ++ native.nativeBuildInputs;
-        inherit (native) buildInputs env;
+        nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
+        inherit (inputs) buildInputs env;
         unit = builtins.toJSON {
           inherit key entry config;
           profile = data.profiles.${entry.profile};
@@ -137,7 +144,74 @@
         done < "$unitsPath" > "$out"
       '';
   };
-in {
   release = graph "release";
   test = graph "test";
+
+  rootsOf = graph: package: builtins.filter (key: packageOf key == package) data.${graph}.roots;
+  memberPackages = lib.unique (map packageOf (data.release.roots ++ data.test.roots));
+  versionOf = package: let
+    nameVersion = builtins.match "(.*#)?[^@#]*@(.*)" package;
+    found = builtins.filter (locked: locked.name == package && !(locked ? source)) locked;
+  in
+    if nameVersion != null
+    then builtins.elemAt nameVersion 1
+    else if builtins.length found == 1
+    then (builtins.head found).version
+    else stale "no single locked package ${package}";
+
+  member = package: let
+    name = nameOf package;
+    unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
+  in {
+    build =
+      pkgs.runCommand "${name}-${versionOf package}" {
+        version = versionOf package;
+        nativeBuildInputs = [pkgs.jq pkgs.perl];
+        units = unitList release (rootsOf "release" package);
+        sources = lib.concatLines (lib.unique (map (source: source.store) (builtins.attrValues sources)));
+        passAsFile = ["units" "sources"];
+      } ''
+        mkdir "$out"
+        while read -r unit; do
+          jq -r '. as $unit | .files[] |
+            if .[0] == "bin" then "\(.[1])\tbin/\($unit.name)"
+            elif .[0] == "cdylib" or .[0] == "dylib" then "\(.[1])\tlib/lib\($unit.crateName).so"
+            elif .[0] == "staticlib" then "\(.[1])\tlib/lib\($unit.crateName).a"
+            else empty end' "$unit/nix-support/baseline-unit.json"
+        done < "$unitsPath" | while IFS=$'\t' read -r file target; do
+          install -D "$file" "$out/$target"
+        done
+        find "$out" -type f | while read -r file; do
+          if isELF "$file"; then
+            patchelf --shrink-rpath "$file"
+          fi
+        done
+        find "$out" -type f -exec perl -0777 -pi -e '
+          BEGIN {
+            open my $sources, "<", $ENV{sourcesPath} or die;
+            %source = map { $_ => 1 } <$sources> =~ m{/nix/store/([a-z0-9]{32})}g;
+          }
+          s{/nix/store/([a-z0-9]{32})}{exists $source{$1} ? "/nix/store/" . ("e" x 32) : $&}ge
+        ' {} +
+      '';
+
+    testBinaries =
+      pkgs.runCommand "${name}-tests-${versionOf package}" {
+        nativeBuildInputs = [pkgs.jq];
+        units = unitList test (builtins.filter (lib.hasSuffix " test") (rootsOf "test" package));
+        passAsFile = ["units"];
+      } ''
+        mkdir -p "$out/tests"
+        ln -s ${sources.${package}.dir} "$out/src"
+        while read -r unit; do
+          info="$unit/nix-support/baseline-unit.json"
+          file=$(jq -r '.bin | split("/") | last' "$info")
+          install -D "$(jq -r .bin "$info")" "$out/tests/$file"
+          jq --arg file "$file" '{($file): {name, kind, env: .testEnv}}' "$info"
+        done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
+      '';
+  };
+in {
+  inherit release test;
+  members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
 }

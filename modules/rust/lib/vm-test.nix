@@ -1,30 +1,15 @@
 {
-  lib,
   pkgs,
+  runTests,
 }: {
   name,
   binaries,
   inputs,
-  preRun,
+  env,
 }: let
   script = pkgs.writeShellScript "${name}-run" ''
-    set -euo pipefail
-    ${preRun}
-    export RUST_BACKTRACE=1
-
-    work="$(mktemp -d)"
-    cp -r ${binaries.src}/. "$work"
-    chmod -R +w "$work"
-    cd "$work"
-    mkdir -p target/debug
-    if [ -d ${binaries}/bin ]; then
-      cp -r ${binaries}/bin/. target/debug
-    fi
-
-    for file in $(${lib.getExe pkgs.jq} -r 'keys[]' ${binaries}/tests.json); do
-      cp ${binaries}/tests/"$file" target/debug/"$file"
-      target/debug/"$file"
-    done
+    ${pkgs.lib.concatLines (pkgs.lib.mapAttrsToList (name: value: "export ${name}=${pkgs.lib.escapeShellArg value}") env)}
+    exec ${runTests} ${binaries}
   '';
 in
   pkgs.testers.runNixOSTest {

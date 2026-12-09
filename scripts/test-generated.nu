@@ -2,7 +2,7 @@
 
 use perf.nu
 
-# Writes workspaces with baseline-gen and builds their `cargo-test` and
+# Writes workspaces with baseline-gen and builds their `cargo-test`, `units` and
 # `release-outputs` checks and baseline's per-member test checks against a
 # baseline flake, then lists the derivations and tests that failed. Run it from
 # `nix develop`. With --perf it also measures every workspace under a second
@@ -21,8 +21,9 @@ def main [
     let root = $env.FILE_PWD | path dirname
     let after = $after | default $"git+file://($root)"
     let out = $out | default ($root | path join target test-generated)
-    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen
+    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-lock
     let generator = $root | path join target release baseline-gen
+    let lock = $root | path join target release baseline-lock
 
     let results = $seeds | par-each --threads $jobs {|seed|
         let dir = $out | path join $"($crates)-($seed)"
@@ -30,9 +31,10 @@ def main [
         ^$generator generate --seed $seed --crates $crates --baseline $after $dir
         cd $dir
         cargo generate-lockfile --offline --quiet
+        ^$lock Cargo.lock
 
         let flake = $"path:($dir)#checks.x86_64-linux"
-        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.elem name ["cargo-test" "release-outputs"] || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
+        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.elem name ["cargo-test" "release-outputs" "units"] || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
         if $checks.exit_code != 0 {
             error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
         }
@@ -40,7 +42,7 @@ def main [
         let failed = $build.stderr
         | parse --regex `Cannot build '/nix/store/[0-9a-z]+-(?<drv>[^']+)\.drv'\.\s+Reason: builder failed`
         | get drv
-        | str replace --regex `^run-tests-rust_(.*)-[0-9.]+$` `$1`
+        | str replace --regex `^test-(.*)$` `$1`
         | uniq
         | sort
         let tests = $build.stderr | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq

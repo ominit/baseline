@@ -152,3 +152,22 @@ fn paths_are_made_relative() {
         Path::new("README.md")
     );
 }
+
+#[test]
+fn declared_binaries_are_listed_also_when_their_features_are_off() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    write(
+        &dir.path().join("Cargo.toml"),
+        "[package]\n\
+         name = \"app\"\n\
+         version = \"0.1.0\"\n\
+         [[bin]]\n\
+         name = \"tool\"\n\
+         path = \"src/bin/tool.rs\"\n\
+         required-features = [\"extra\"]\n\
+         [features]\n\
+         extra = []\n",
+    );
+    let manifest = Manifest::read(dir.path()).expect("a manifest");
+    assert_eq!(manifest.declared_bins(), ["tool"]);
+}

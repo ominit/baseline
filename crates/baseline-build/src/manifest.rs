@@ -251,6 +251,17 @@ impl Manifest {
             .and_then(Value::as_bool)
             != Some(false)
     }
+
+    /// The names of the binaries the manifest declares with `[[bin]]`.
+    pub fn declared_bins(&self) -> Vec<&str> {
+        self.table
+            .get("bin")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|bin| bin.get("name").and_then(Value::as_str))
+            .collect()
+    }
 }
 
 /// The features of a package: those it names, and one for each optional dependency that no

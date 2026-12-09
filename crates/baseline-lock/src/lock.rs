@@ -1,6 +1,5 @@
 mod cargo;
 mod dirs;
-mod package;
 mod units;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -81,34 +80,8 @@ fn intern(section: &mut Map<String, Value>, prefix: &str, value: Value) -> io::R
     }
 }
 
-/// The key of each package that doesn't come from the workspace: its name and version, and also
-/// its source when another package has the same name and version.
-fn keys(external: &[&Locked]) -> BTreeMap<String, usize> {
-    let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
-    for package in external {
-        *counts.entry((&package.name, &package.version)).or_default() += 1;
-    }
-    external
-        .iter()
-        .enumerate()
-        .map(|(index, package)| {
-            let key = if counts[&(package.name.as_str(), package.version.as_str())] > 1 {
-                format!(
-                    "{} {} ({})",
-                    package.name,
-                    package.version,
-                    package.source.as_deref().unwrap_or_default()
-                )
-            } else {
-                format!("{} {}", package.name, package.version)
-            };
-            (key, index)
-        })
-        .collect()
-}
-
-fn git_sources<'a>(external: &[&'a Locked]) -> BTreeSet<&'a str> {
-    external
+fn git_sources(locked: &[Locked]) -> BTreeSet<&str> {
+    locked
         .iter()
         .filter_map(|package| package.source.as_deref())
         .filter(|source| source.starts_with("git+"))
@@ -263,43 +236,13 @@ fn unit_packages<'a>(
 fn build(
     root: &Path,
     locked: &[Locked],
-    external: &[&Locked],
     metadata: &Value,
     graphs: &[(&str, Value)],
     previous_git: &Map<String, Value>,
     sources: Option<&Sources>,
 ) -> io::Result<Value> {
-    let mut by_identity = HashMap::new();
-    for package in metadata["packages"].as_array().into_iter().flatten() {
-        if let (Some(name), Some(version), Some(source)) = (
-            package["name"].as_str(),
-            package["version"].as_str(),
-            package["source"].as_str(),
-        ) {
-            by_identity.insert((name, version, source), package);
-        }
-    }
-
-    let mut packages = Map::new();
-    for (key, index) in keys(external) {
-        let entry = external[index];
-        let source = entry.source.as_deref().unwrap_or_default();
-        let package = by_identity
-            .get(&(entry.name.as_str(), entry.version.as_str(), source))
-            .ok_or_else(|| invalid(format!("cargo metadata has no package {key}")))?;
-        let dependencies = cargo::resolve(locked, entry, package)?;
-        let checkout = match sources {
-            Some(sources) if source.starts_with("git+") => Some(sources.checkout(source)?),
-            _ => None,
-        };
-        packages.insert(
-            key,
-            package::entry(package, source, dependencies, checkout)?,
-        );
-    }
-
     let mut git = Map::new();
-    for source in git_sources(external) {
+    for source in git_sources(locked) {
         let hash = match previous_git.get(source).and_then(Value::as_str) {
             Some(hash) => hash.to_owned(),
             None => prefetch_git(source)?,
@@ -334,22 +277,17 @@ fn build(
         );
     }
     data.insert("git".to_owned(), git.into());
-    data.insert("packages".to_owned(), packages.into());
     data.insert("dirs".to_owned(), dirs.into());
     data.insert("profiles".to_owned(), profiles.into());
     Ok(data.into())
 }
 
-/// Writes baseline.lock next to Cargo.lock, with what evaluation needs to know about every
-/// package and about the units of each of `GRAPHS`. The hash of a git source already in the file
+/// Writes baseline.lock next to Cargo.lock, with the git sources, where packages that aren't from
+/// a registry live, and the units of each of `GRAPHS`. The hash of a git source already in the file
 /// is kept, so only a new git source is fetched.
 pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
     let root = root.canonicalize()?;
     let locked = cargo::read(&fs::read_to_string(root.join("Cargo.lock"))?)?;
-    let external: Vec<&Locked> = locked
-        .iter()
-        .filter(|package| package.source.is_some())
-        .collect();
     let path = root.join(FILE);
     let existing = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
@@ -381,7 +319,6 @@ pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
     let text = render(&build(
         &root,
         &locked,
-        &external,
         &metadata,
         &graphs,
         &previous_git,
