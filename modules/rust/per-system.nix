@@ -45,6 +45,7 @@
     inherit lib pkgs root;
     inherit (mkInternal "release") sourceFilter;
     inherit (cargoConfigLib) parseCfg evalCfg;
+    configProfiles = cargoConfigLib.tableOf "profile" (mkInternal "release").dotCargoConfigResolved.settings;
   };
 
   vendored = pkgs.rustPlatform.importCargoLock {

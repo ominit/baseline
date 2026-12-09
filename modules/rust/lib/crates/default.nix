@@ -6,6 +6,7 @@
   pkgs,
   root,
   sourceFilter,
+  configProfiles,
   parseCfg,
   evalCfg,
 }: let
@@ -259,7 +260,7 @@ in {
   crates = lib.listToAttrs (map (package: lib.nameValuePair (packageId package) (crate package)) locked);
   workspaceMembers = lib.listToAttrs (lib.zipListsWith (member: packageId: lib.nameValuePair member.name {inherit packageId;}) members memberIds);
   workspaceMemberIds = lib.sort (a: b: a < b) memberIds;
-  profilesFromCargoToml = import ./profiles.nix {inherit lib;} manifest;
+  profilesFromCargoToml = import ./profiles.nix {inherit lib;} manifest configProfiles;
   resolverVersion = let
     edition = let
       value = manifest.package.edition or null;

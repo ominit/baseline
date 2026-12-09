@@ -1,5 +1,8 @@
-{lib}: manifest: let
-  declared = manifest.profile or {};
+{lib}: manifest: configProfiles: let
+  manifestProfiles = manifest.profile or {};
+  # Like cargo, the profiles of .cargo/config.toml are merged in before inheritance, so that the
+  # profiles inheriting from one they change see the change too.
+  declared = manifestProfiles // lib.mapAttrs (name: merge (manifestProfiles.${name} or {})) configProfiles;
   roots = ["dev" "release"];
   builtinParent = {
     test = "dev";
