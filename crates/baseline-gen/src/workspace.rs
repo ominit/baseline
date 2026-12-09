@@ -173,15 +173,11 @@ impl Profile {
             .unwrap_or(default)
     }
 
-    pub fn opt_level(&self, index: usize, host: bool, default: &'static str) -> &'static str {
-        let member = self
-            .member_override(index)
-            .and_then(|settings| settings.opt_level);
-        if host {
-            member.unwrap_or("0")
-        } else {
-            member.or(self.opt_level).unwrap_or(default)
-        }
+    pub fn opt_level(&self, index: usize, default: &'static str) -> &'static str {
+        self.member_override(index)
+            .and_then(|settings| settings.opt_level)
+            .or(self.opt_level)
+            .unwrap_or(default)
     }
 
     pub fn debug(&self, index: usize, default: bool) -> bool {

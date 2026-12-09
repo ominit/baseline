@@ -166,30 +166,32 @@ impl Resolved {
         .1
     }
 
-    pub fn debug(&self, workspace: &Workspace, index: usize) -> String {
+    pub fn build_script_profile(&self, workspace: &Workspace, index: usize) -> String {
         if !workspace.members[index].build_script {
             return "none".to_owned();
         }
-        match self.mode {
-            Mode::Test => workspace.dev.debug(index, true),
-            Mode::Release => workspace.release.debug(index, false),
-        }
-        .to_string()
+        let (profile, debug, opt_level) = match self.mode {
+            Mode::Test => (&workspace.dev, true, "0"),
+            Mode::Release => (&workspace.release, false, "3"),
+        };
+        format!(
+            "debug={} opt_level={}",
+            profile.debug(index, debug),
+            profile.opt_level(index, opt_level).trim_matches('"'),
+        )
     }
 
     pub fn report(&self, workspace: &Workspace, (side, index): Unit) -> String {
-        let (profile, debug, assertions, opt_level) = match self.mode {
-            Mode::Test => (&workspace.dev, "debug", true, "0"),
-            Mode::Release => (&workspace.release, "release", false, "3"),
+        let (profile, debug, assertions) = match self.mode {
+            Mode::Test => (&workspace.dev, "debug", true),
+            Mode::Release => (&workspace.release, "release", false),
         };
-        let host = side == Side::Host;
         let features = self.features((side, index));
         let member = &workspace.members[index];
         let build = if member.build_script {
             let mut build = format!(
-                "{{features={};profile={debug};opt_level={}",
+                "{{features={};profile={debug}",
                 features.iter().cloned().collect::<Vec<_>>().join(","),
-                profile.opt_level(index, host, opt_level).trim_matches('"'),
             );
             for dep in &member.build_deps {
                 build.push_str(&format!(

@@ -43,9 +43,9 @@ fn outputs(
         }
         let features = release.features((Side::Target, index));
         let report = format!(
-            "{} debug={}",
+            "{} {}",
             release.report(workspace, (Side::Target, index)),
-            release.debug(workspace, index)
+            release.build_script_profile(workspace, index)
         );
         for (bin, spec) in member.bins.iter().enumerate() {
             let file = path(index, &Output::Bin(bin_name(index, bin)));

@@ -121,7 +121,7 @@ pub fn build_script(member: &Member) -> String {
     );
     let _ = writeln!(
         out,
-        "    let mut report = format!(\n        \"{{{{features={{}};profile={{}};opt_level={{}}\",\n        features.join(\",\"),\n        var(\"PROFILE\"),\n        var(\"OPT_LEVEL\"),\n    );"
+        "    let mut report = format!(\n        \"{{{{features={{}};profile={{}}\",\n        features.join(\",\"),\n        var(\"PROFILE\"),\n    );"
     );
     for dep in &member.build_deps {
         let _ = writeln!(
@@ -133,7 +133,7 @@ pub fn build_script(member: &Member) -> String {
     let _ = writeln!(out, "    report.push('}}');");
     let _ = writeln!(
         out,
-        "    println!(\"cargo:rustc-env=BASELINE_GEN_DEBUG={{}}\", var(\"DEBUG\"));"
+        "    println!(\n        \"cargo:rustc-env=BASELINE_GEN_PROFILE=debug={{}} opt_level={{}}\",\n        var(\"DEBUG\"),\n        var(\"OPT_LEVEL\"),\n    );"
     );
     let _ = writeln!(
         out,
@@ -145,7 +145,7 @@ pub fn build_script(member: &Member) -> String {
 
 pub fn bin(index: usize) -> String {
     format!(
-        "fn main() {{\n    println!(\"{{}} debug={{}}\", {}::report(), option_env!(\"BASELINE_GEN_DEBUG\").unwrap_or(\"none\"));\n}}\n",
+        "fn main() {{\n    println!(\"{{}} {{}}\", {}::report(), option_env!(\"BASELINE_GEN_PROFILE\").unwrap_or(\"none\"));\n}}\n",
         ident(index)
     )
 }
@@ -175,9 +175,9 @@ pub fn tests(workspace: &Workspace, resolved: &Resolved, index: usize) -> Option
     )];
     if member.build_script {
         expected.push((
-            "DEBUG".to_owned(),
-            "env!(\"BASELINE_GEN_DEBUG\").to_owned()".to_owned(),
-            resolved.debug(workspace, index),
+            "build script profile".to_owned(),
+            "env!(\"BASELINE_GEN_PROFILE\").to_owned()".to_owned(),
+            resolved.build_script_profile(workspace, index),
         ));
     }
     let mut linked = BTreeSet::new();
