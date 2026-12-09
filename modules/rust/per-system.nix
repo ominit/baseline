@@ -216,7 +216,7 @@ in {
 
   treefmt.settings.formatter.baseline-lock = {
     command = lib.getExe baselineLock;
-    includes = ["Cargo.lock" "baseline.lock"];
+    includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "rust-toolchain" "rust-toolchain.toml"];
   };
   treefmt.flakeCheck = false;
 

@@ -1,0 +1,283 @@
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeSet, HashMap};
+use std::io;
+use std::path::PathBuf;
+
+use serde_json::{Map, Value, json};
+
+use super::package::{LIB_KINDS, relative};
+use super::{intern, invalid};
+
+/// A package that units are compiled from: the key it has in the lock, its name and edition, and
+/// its directory.
+pub struct Package {
+    pub key: String,
+    pub name: String,
+    pub edition: String,
+    pub dir: PathBuf,
+}
+
+fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn dependencies(unit: &Value) -> impl Iterator<Item = &Value> {
+    unit["dependencies"].as_array().into_iter().flatten()
+}
+
+fn as_index(value: &Value) -> io::Result<usize> {
+    value
+        .as_u64()
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or_else(|| invalid(format!("{value} isn't the index of a unit")))
+}
+
+fn index(dependency: &Value) -> io::Result<usize> {
+    as_index(&dependency["index"])
+}
+
+/// The units that are compiled to run during the build: everything a build script or a proc-macro
+/// depends on.
+fn host_units(units: &[Value]) -> io::Result<BTreeSet<usize>> {
+    let mut pending = Vec::new();
+    for unit in units {
+        let target = &unit["target"];
+        let build_script = strings(&target["kind"]) == ["custom-build"] && unit["mode"] == "build";
+        if build_script || strings(&target["crate_types"]).contains(&"proc-macro") {
+            for dependency in dependencies(unit) {
+                pending.push(index(dependency)?);
+            }
+        }
+    }
+    let mut host = BTreeSet::new();
+    while let Some(unit) = pending.pop() {
+        if host.insert(unit) {
+            let unit = units
+                .get(unit)
+                .ok_or_else(|| invalid(format!("no unit {unit}")))?;
+            for dependency in dependencies(unit) {
+                pending.push(index(dependency)?);
+            }
+        }
+    }
+    Ok(host)
+}
+
+fn package<'a>(unit: &Value, packages: &'a HashMap<String, Package>) -> io::Result<&'a Package> {
+    let id = unit["pkg_id"].as_str().unwrap_or_default();
+    packages
+        .get(id)
+        .ok_or_else(|| invalid(format!("cargo metadata has no package {id}")))
+}
+
+/// The key of a unit: its package and target, what cargo does with it if that isn't compiling,
+/// and whether it runs during the build. Doctests have none, since they aren't compiled ahead of
+/// running.
+fn key(
+    unit: &Value,
+    host: bool,
+    packages: &HashMap<String, Package>,
+) -> io::Result<Option<String>> {
+    let mode = match unit["mode"].as_str().unwrap_or_default() {
+        "build" => "",
+        "run-custom-build" => " run",
+        "test" => " test",
+        "doctest" => return Ok(None),
+        other => return Err(invalid(format!("units of mode {other} aren't supported"))),
+    };
+    let target = &unit["target"];
+    let kinds = strings(&target["kind"]);
+    let name = if kinds == ["custom-build"] {
+        "build-script".to_owned()
+    } else if kinds.iter().any(|kind| LIB_KINDS.contains(kind)) {
+        "lib".to_owned()
+    } else {
+        format!(
+            "{}:{}",
+            kinds.first().unwrap_or(&""),
+            target["name"].as_str().unwrap_or_default()
+        )
+    };
+    let host = if host { " host" } else { "" };
+    Ok(Some(format!(
+        "{} {name}{mode}{host}",
+        package(unit, packages)?.key
+    )))
+}
+
+/// The key of a unit's profile in `profiles`, adding the profile if it's new. A profile is named
+/// after the profile it comes from, since cargo adjusts the named profile for some units.
+fn profile(unit: &Value, profiles: &mut Map<String, Value>) -> io::Result<String> {
+    let mut settings = unit["profile"]
+        .as_object()
+        .cloned()
+        .ok_or_else(|| invalid(format!("a unit has no profile: {unit}")))?;
+    let name = settings
+        .remove("name")
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    settings.retain(|_, value| !value.is_null());
+    intern(profiles, &name, settings.into())
+}
+
+/// What a target is: `lib`, `build-script`, or the kind of an executable target.
+fn class(target: &Value) -> &str {
+    let kinds = strings(&target["kind"]);
+    if kinds == ["custom-build"] {
+        "build-script"
+    } else if kinds.iter().any(|kind| LIB_KINDS.contains(kind)) {
+        "lib"
+    } else {
+        kinds.first().copied().unwrap_or_default()
+    }
+}
+
+/// The name, crate types and source path cargo gives a target that its manifest says nothing
+/// more about. An executable is named in its unit's key.
+fn defaults(target: &Value, package: &Package) -> (String, &'static str, String) {
+    let name = target["name"].as_str().unwrap_or_default();
+    match class(target) {
+        "lib" => (
+            package.name.replace('-', "_"),
+            "lib",
+            "src/lib.rs".to_owned(),
+        ),
+        "build-script" => (
+            "build-script-build".to_owned(),
+            "bin",
+            "build.rs".to_owned(),
+        ),
+        "bin" if name == package.name => (name.to_owned(), "bin", "src/main.rs".to_owned()),
+        "bin" => (name.to_owned(), "bin", format!("src/bin/{name}.rs")),
+        "test" => (name.to_owned(), "bin", format!("tests/{name}.rs")),
+        "bench" => (name.to_owned(), "bin", format!("benches/{name}.rs")),
+        "example" => (name.to_owned(), "bin", format!("examples/{name}.rs")),
+        _ => (name.to_owned(), "bin", String::new()),
+    }
+}
+
+/// A unit's entry, leaving out what `defaults` gives, the package's edition, and the name a
+/// dependency has when its crate isn't renamed.
+fn entry(
+    unit: &Value,
+    units: &[Value],
+    keys: &[Option<String>],
+    packages: &HashMap<String, Package>,
+    profiles: &mut Map<String, Value>,
+) -> io::Result<Value> {
+    let mut entry = Map::new();
+    entry.insert("profile".to_owned(), profile(unit, profiles)?.into());
+    if unit["mode"] != "run-custom-build" {
+        let target = &unit["target"];
+        let package = package(unit, packages)?;
+        let (name, crate_type, path) = defaults(target, package);
+        if target["name"] != name.as_str() {
+            entry.insert("name".to_owned(), target["name"].clone());
+        }
+        if strings(&target["crate_types"]) != [crate_type] {
+            entry.insert("crateTypes".to_owned(), target["crate_types"].clone());
+        }
+        let relative = relative(target, &package.dir)?;
+        if relative != path {
+            entry.insert("path".to_owned(), relative.into());
+        }
+        if target["edition"] != package.edition.as_str() {
+            entry.insert("edition".to_owned(), target["edition"].clone());
+        }
+    }
+    if !strings(&unit["features"]).is_empty() {
+        entry.insert("features".to_owned(), unit["features"].clone());
+    }
+    let mut deps = Vec::new();
+    let mut externs = Map::new();
+    for dependency in dependencies(unit) {
+        for flag in ["public", "noprelude", "nounused"] {
+            if dependency[flag] == true {
+                return Err(invalid(format!("{flag} dependencies aren't supported")));
+            }
+        }
+        let index = index(dependency)?;
+        let key = keys
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid(format!("a unit depends on a doctest: {dependency}")))?;
+        if deps.contains(key) {
+            return Err(invalid(format!("a unit depends twice on {key}")));
+        }
+        deps.push(key.clone());
+        let crate_name = units[index]["target"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('-', "_");
+        if dependency["extern_crate_name"] != crate_name.as_str() {
+            externs.insert(key.clone(), dependency["extern_crate_name"].clone());
+        }
+    }
+    if !deps.is_empty() {
+        deps.sort();
+        entry.insert("deps".to_owned(), deps.into());
+    }
+    if !externs.is_empty() {
+        entry.insert("externs".to_owned(), externs.into());
+    }
+    Ok(entry.into())
+}
+
+/// The units of a graph from `cargo --unit-graph`, keyed by `key`, and the keys of its roots. Their
+/// profiles are added to `profiles`.
+pub fn graph(
+    graph: &Value,
+    packages: &HashMap<String, Package>,
+    profiles: &mut Map<String, Value>,
+) -> io::Result<Value> {
+    if graph["version"] != 1 {
+        return Err(invalid(format!(
+            "unit graph version {} isn't supported",
+            graph["version"]
+        )));
+    }
+    let units = graph["units"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Some(unit) = units.iter().find(|unit| !unit["platform"].is_null()) {
+        return Err(invalid(format!(
+            "units are built for {}, but only builds for the host are supported",
+            unit["platform"]
+        )));
+    }
+    let host = host_units(units)?;
+    let keys = units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| key(unit, host.contains(&index), packages))
+        .collect::<io::Result<Vec<_>>>()?;
+
+    let mut entries = Map::new();
+    for (unit, key) in units.iter().zip(&keys) {
+        if let Some(key) = key
+            && entries
+                .insert(key.clone(), entry(unit, units, &keys, packages, profiles)?)
+                .is_some()
+        {
+            return Err(invalid(format!("two units have the key {key}")));
+        }
+    }
+    let roots: Vec<&String> = graph["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(as_index)
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|root| keys.get(root).and_then(Option::as_ref))
+        .collect();
+    Ok(json!({"roots": roots, "units": entries}))
+}

@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 
 /// Writes baseline.lock next to each Cargo.lock, with what evaluation needs to know about the
-/// packages that don't come from the workspace.
+/// packages and units that cargo builds.
 #[derive(Parser)]
 struct Args {
-    /// Paths of Cargo.lock or baseline.lock files.
+    /// Files of workspaces, each of which updates the baseline.lock of the nearest Cargo.lock that
+    /// it's next to or under.
     #[arg(required = true)]
-    lockfiles: Vec<PathBuf>,
+    files: Vec<PathBuf>,
 
     /// A directory of crate sources from Nix, to run without the network.
     #[arg(long, env = "BASELINE_LOCK_SOURCES")]
@@ -27,20 +28,25 @@ fn main() -> io::Result<()> {
         .map(lock::Sources::read)
         .transpose()?;
     let roots: BTreeSet<&Path> = args
-        .lockfiles
+        .files
         .iter()
-        .map(|lockfile| {
-            lockfile
-                .parent()
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .unwrap_or(Path::new("."))
+        .filter_map(|file| {
+            file.ancestors()
+                .skip(1)
+                .map(|dir| {
+                    if dir.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        dir
+                    }
+                })
+                .find(|dir| dir.join("Cargo.lock").is_file())
         })
         .collect();
     for root in roots {
         match lock::update(root, sources.as_ref())? {
             lock::Outcome::Unchanged => {}
             lock::Outcome::Written => println!("wrote {}", root.join(lock::FILE).display()),
-            lock::Outcome::Removed => println!("removed {}", root.join(lock::FILE).display()),
         }
     }
     Ok(())

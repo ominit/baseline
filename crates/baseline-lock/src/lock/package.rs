@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::invalid;
 
-const LIB_KINDS: [&str; 5] = ["lib", "cdylib", "dylib", "rlib", "proc-macro"];
+pub const LIB_KINDS: [&str; 6] = ["lib", "cdylib", "dylib", "rlib", "staticlib", "proc-macro"];
 
 fn kinds(target: &Value) -> impl Iterator<Item = &str> {
     target["kind"]
@@ -21,7 +21,7 @@ fn has_kind(target: &Value, kind: &str) -> bool {
 }
 
 /// The path of a target's source relative to the directory of its package.
-fn relative(target: &Value, dir: &Path) -> io::Result<String> {
+pub fn relative(target: &Value, dir: &Path) -> io::Result<String> {
     let path = Path::new(target["src_path"].as_str().unwrap_or_default()).canonicalize()?;
     path.strip_prefix(dir)
         .map(|path| path.to_string_lossy().into_owned())
@@ -76,7 +76,7 @@ fn find_package(checkout: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// The directory of a git package relative to the root of its checkout. Cargo marks the root of
 /// its own checkouts with a `.cargo-ok` file. A checkout from elsewhere is searched for the package.
-fn checkout_dir(dir: &Path, name: &str, checkout: Option<&Path>) -> io::Result<String> {
+pub fn checkout_dir(dir: &Path, name: &str, checkout: Option<&Path>) -> io::Result<String> {
     let (root, dir) = match checkout {
         Some(checkout) => (checkout.to_path_buf(), find_package(checkout, name)?),
         None => {

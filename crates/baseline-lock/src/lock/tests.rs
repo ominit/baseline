@@ -3,7 +3,7 @@ use std::fs;
 use serde_json::json;
 
 use super::cargo::{git_checkout, read, resolve};
-use super::{FILE, Outcome, keys, package, update};
+use super::{keys, package, package_keys};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -88,19 +88,6 @@ fn git_sources_are_fetched_at_their_rev_parameter_or_commit() {
         Some(("https://example.com/a".to_owned(), "12abcdef".to_owned()))
     );
     assert_eq!(git_checkout(CRATES_IO), None);
-}
-
-#[test]
-fn the_file_is_removed_when_every_package_is_in_the_workspace() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(
-        dir.path().join("Cargo.lock"),
-        "version = 4\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
-    )
-    .expect("written");
-    fs::write(dir.path().join(FILE), "{}").expect("written");
-    assert_eq!(update(dir.path(), None).expect("updated"), Outcome::Removed);
-    assert!(!dir.path().join(FILE).exists());
 }
 
 #[test]
@@ -233,5 +220,33 @@ fn git_packages_are_found_in_a_checkout_from_nix() {
         )
         .expect("an entry")["dir"],
         "crates/pkg"
+    );
+}
+
+#[test]
+fn path_packages_are_keyed_by_name_and_others_by_name_and_version() {
+    let package = |name: &str, version: &str, source: Option<&str>| json!({"name": name, "version": version, "source": source});
+    let keys = package_keys(&[
+        package("app", "0.1.0", None),
+        package("app", "1.0.0", Some(CRATES_IO)),
+        package("dep", "0.1.0", None),
+        package("dep", "0.2.0", None),
+        package("rand", "0.8.5", Some(CRATES_IO)),
+        package(
+            "rand",
+            "0.8.5",
+            Some("git+https://example.com/rand?rev=1#1"),
+        ),
+    ]);
+    assert_eq!(
+        keys,
+        [
+            "app",
+            "app@1.0.0",
+            "path#dep@0.1.0",
+            "path#dep@0.2.0",
+            &format!("{CRATES_IO}#rand@0.8.5"),
+            "git+https://example.com/rand?rev=1#1#rand@0.8.5",
+        ]
     );
 }
