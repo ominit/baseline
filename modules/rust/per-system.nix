@@ -119,30 +119,41 @@
   vmTest = import ./lib/vm-test.nix {inherit lib pkgs;};
 
   baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
-  baselineLockUnwrapped = pkgs.rustPlatform.buildRustPackage {
-    pname = "baseline-lock";
-    version = "0.1.0";
-    src = lib.fileset.toSource {
-      root = baselineRoot;
-      fileset = lib.fileset.unions [
-        (baselineRoot + "/Cargo.lock")
-        (baselineRoot + "/Cargo.toml")
-        (baselineRoot + "/crates")
-      ];
+  baselineTool = pname:
+    pkgs.rustPlatform.buildRustPackage {
+      inherit pname;
+      version = "0.1.0";
+      src = lib.fileset.toSource {
+        root = baselineRoot;
+        fileset = lib.fileset.unions [
+          (baselineRoot + "/Cargo.lock")
+          (baselineRoot + "/Cargo.toml")
+          (baselineRoot + "/crates")
+        ];
+      };
+      cargoLock.lockFile = baselineRoot + "/Cargo.lock";
+      cargoBuildFlags = ["--package" pname];
+      doCheck = false;
+      meta.mainProgram = pname;
     };
-    cargoLock.lockFile = baselineRoot + "/Cargo.lock";
-    cargoBuildFlags = ["--package" "baseline-lock"];
-    doCheck = false;
-    meta.mainProgram = "baseline-lock";
-  };
   baselineLock =
     pkgs.runCommand "baseline-lock" {
       nativeBuildInputs = [pkgs.makeBinaryWrapper];
       meta.mainProgram = "baseline-lock";
     } ''
-      makeBinaryWrapper ${lib.getExe baselineLockUnwrapped} "$out/bin/baseline-lock" \
+      makeBinaryWrapper ${lib.getExe (baselineTool "baseline-lock")} "$out/bin/baseline-lock" \
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
+
+  cargoCommands = mkCargoCheck {
+    name = "cargo-commands";
+    command = ''
+      export CARGO_TERM_COLOR=never
+      mkdir -p "$out"
+      cargo build --release --workspace -vv > "$out/release.log" 2>&1 || (cat "$out/release.log"; exit 1)
+      cargo test --workspace --no-run -vv > "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
+    '';
+  };
 
   testSettings = name: let
     test = settings.tests.${name} or {};
@@ -185,7 +196,7 @@
 in {
   baseline = {
     crates = lib.mapAttrs (_: member: member.build) releaseWorkspace.members;
-    inherit testBinaries;
+    inherit testBinaries cargoCommands;
     rust = {
       toolchain = rustToolchain;
       inherit rustBin;

@@ -36,6 +36,12 @@ in {
           description = "Test executables of the workspace members, built without running them, by crate name.";
         };
 
+        cargoCommands = lib.mkOption {
+          type = lib.types.package;
+          readOnly = true;
+          description = "The `cargo -vv` logs of cargo's release build and test build of the workspace, in release.log and test.log.";
+        };
+
         rust = {
           toolchain = lib.mkOption {
             type = lib.types.package;

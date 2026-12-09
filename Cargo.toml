@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/baseline-gen", "crates/baseline-lock"]
+members = [
+  "crates/baseline-compare",
+  "crates/baseline-gen",
+  "crates/baseline-lock",
+]
 resolver = "3"
 
 [workspace.package]
@@ -11,6 +15,7 @@ version = "0.1.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 semver = "1.0.28"
 serde_json = "1.0.157"
+shlex = "2.0.1"
 tempfile = "3.27.0"
 toml = "1.1.2"
 
