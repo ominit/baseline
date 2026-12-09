@@ -111,6 +111,7 @@
 
   units = import ./lib/units.nix {
     inherit lib pkgs stdenv root rustToolchain data locked git stale inputsOf;
+    inherit (settings) crates;
     builder = baselineTool "baseline-build";
   };
 

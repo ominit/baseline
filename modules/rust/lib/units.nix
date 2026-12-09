@@ -10,6 +10,7 @@
   git,
   stale,
   inputsOf,
+  crates,
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
 
@@ -59,7 +60,7 @@
     store = "${src}";
   };
 
-  source = key: let
+  fetch = key: let
     prefixed = builtins.match "(.*)#([^#]*)" key;
     sourceId =
       if prefixed == null
@@ -99,6 +100,27 @@
       store = "${checkout}";
     }
     else throw "baseline: ${key} comes from ${package.source}, which baseline can't fetch";
+
+  source = key: let
+    fetched = fetch key;
+    patch = crates.${nameOf key}.patch or "";
+    relative = lib.removePrefix fetched.store fetched.dir;
+    patched = pkgs.runCommand "${lib.strings.sanitizeDerivationName key}-source" {} ''
+      cp -r ${fetched.store} "$out"
+      chmod -R u+w "$out"
+      cd "$out${relative}"
+      ${patch}
+    '';
+  in
+    if patch == ""
+    then fetched
+    else if fetched.root != null
+    then throw "baseline: ${key} is in the workspace, so change its source instead of patching it"
+    else {
+      dir = "${patched}${relative}";
+      root = null;
+      store = "${patched}";
+    };
 
   sources = lib.genAttrs (lib.unique (map packageOf (lib.concatMap (graph: builtins.attrNames data.${graph}.units) ["release" "test"]))) source;
 

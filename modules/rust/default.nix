@@ -89,10 +89,15 @@ in {
                   default = {};
                   description = "Environment variables of the crate's build.";
                 };
+                patch = lib.mkOption {
+                  type = lib.types.lines;
+                  default = "";
+                  description = "Commands that change the crate's source before it builds, run in its directory.";
+                };
               };
             });
             default = {};
-            description = "Build inputs by crate name, which only that crate's builds get. The dev shell and cargo's checks get those of every crate.";
+            description = "Build settings by crate name, which only that crate's builds get. The dev shell and cargo's checks get the inputs and env of every crate.";
           };
 
           tests = lib.mkOption {
