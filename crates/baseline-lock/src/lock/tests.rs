@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::cargo::git_checkout;
-use super::package_keys;
+use super::{package_keys, passes_to_cargo};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -16,6 +16,27 @@ fn git_sources_are_fetched_at_their_rev_parameter_or_commit() {
         Some(("https://example.com/a".to_owned(), "12abcdef".to_owned()))
     );
     assert_eq!(git_checkout(CRATES_IO), None);
+}
+
+#[test]
+fn cargo_settings_from_the_environment_stay_out_of_the_lock() {
+    for name in [
+        "CARGO_INCREMENTAL",
+        "CARGO_PROFILE_DEV_DEBUG",
+        "CARGO_BUILD_TARGET",
+        "CARGO_UNSTABLE_BUILD_STD",
+    ] {
+        assert!(!passes_to_cargo(name), "{name}");
+    }
+    for name in [
+        "PATH",
+        "CARGO_HOME",
+        "CARGO_HTTP_CAINFO",
+        "CARGO_NET_OFFLINE",
+        "CARGO_REGISTRIES_CRATES_IO_PROTOCOL",
+    ] {
+        assert!(passes_to_cargo(name), "{name}");
+    }
 }
 
 #[test]

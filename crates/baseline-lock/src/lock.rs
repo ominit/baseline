@@ -96,6 +96,22 @@ fn run(command: &mut Command) -> io::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+/// Whether cargo may see the environment variable `name`. Cargo reads its settings from `CARGO_*`
+/// variables too, and those would change the lock, so only the ones that say where crates come from
+/// get through.
+fn passes_to_cargo(name: &str) -> bool {
+    !name.starts_with("CARGO_")
+        || name == "CARGO_HOME"
+        || [
+            "CARGO_HTTP_",
+            "CARGO_NET_",
+            "CARGO_REGISTRIES_",
+            "CARGO_REGISTRY_",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 /// Runs cargo in `root` and parses what it prints as JSON. With `sources`, cargo runs without the
 /// network.
 fn cargo_json(
@@ -105,6 +121,11 @@ fn cargo_json(
     env: &[(&str, &str)],
 ) -> io::Result<Value> {
     let mut command = Command::new("cargo");
+    for (name, _) in std::env::vars_os() {
+        if !name.to_str().is_some_and(passes_to_cargo) {
+            command.env_remove(name);
+        }
+    }
     command
         .current_dir(root)
         .envs(env.iter().copied())
