@@ -174,6 +174,24 @@ fn units_with_the_same_settings_share_a_profile() {
 }
 
 #[test]
+fn whether_units_build_incrementally_is_left_out() {
+    let dir = workspace();
+    let root = dir.path().canonicalize().expect("canonical");
+    let mut units = build(&root);
+    units["units"][3]["profile"]["incremental"] = true.into();
+    units["units"][4]["profile"]["incremental"] = false.into();
+    let mut profiles = Map::new();
+    graph(&units, &packages(&root), &mut profiles).expect("a graph");
+    assert_eq!(
+        profiles,
+        json!({"release-142374a2": {"opt_level": "3"}})
+            .as_object()
+            .expect("an object")
+            .clone()
+    );
+}
+
+#[test]
 fn doctests_are_left_out() {
     let dir = workspace();
     let root = dir.path().canonicalize().expect("canonical");

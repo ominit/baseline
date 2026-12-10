@@ -253,7 +253,9 @@ fn ltos<'a>(units: &'a [Value], roots: &[usize]) -> io::Result<Vec<Option<Lto<'a
 }
 
 /// The key of a unit's profile in `profiles`, adding the profile if it's new. A profile is named
-/// after the profile it comes from, since cargo adjusts the named profile for some units.
+/// after the profile it comes from, since cargo adjusts the named profile for some units. Whether
+/// a unit builds incrementally is left out: builds in Nix never do, and cargo decides it from the
+/// environment, such as `CI`.
 fn profile(unit: &Value, profiles: &mut Map<String, Value>) -> io::Result<String> {
     let mut settings = unit["profile"]
         .as_object()
@@ -263,6 +265,7 @@ fn profile(unit: &Value, profiles: &mut Map<String, Value>) -> io::Result<String
         .remove("name")
         .and_then(|name| name.as_str().map(str::to_owned))
         .unwrap_or_default();
+    settings.remove("incremental");
     settings.retain(|_, value| !value.is_null());
     intern(profiles, &name, settings.into())
 }
