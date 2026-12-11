@@ -83,18 +83,31 @@
   vmTest = import ./lib/vm-test.nix {inherit pkgs runTests;};
 
   baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
+  baselineMembers = (lib.importTOML (baselineRoot + "/Cargo.toml")).workspace.members;
   baselineTool = pname:
     pkgs.rustPlatform.buildRustPackage {
       inherit pname;
       version = "0.1.0";
       src = lib.fileset.toSource {
         root = baselineRoot;
-        fileset = lib.fileset.unions [
-          (baselineRoot + "/Cargo.lock")
-          (baselineRoot + "/Cargo.toml")
-          (baselineRoot + "/crates")
-        ];
+        fileset = lib.fileset.unions (
+          [
+            (baselineRoot + "/Cargo.lock")
+            (baselineRoot + "/Cargo.toml")
+            (baselineRoot + "/crates/${pname}")
+          ]
+          ++ map (member: baselineRoot + "/${member}/Cargo.toml") baselineMembers
+        );
       };
+      # Cargo loads every member of the workspace, so the others get an empty target.
+      postPatch = ''
+        for member in ${lib.escapeShellArgs baselineMembers}; do
+          if [ ! -e "$member/src" ]; then
+            mkdir "$member/src"
+            touch "$member/src/main.rs"
+          fi
+        done
+      '';
       cargoLock.lockFile = baselineRoot + "/Cargo.lock";
       cargoBuildFlags = ["--package" pname];
       doCheck = false;
