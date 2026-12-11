@@ -174,19 +174,133 @@ fn test_env(
     Ok(process.env)
 }
 
-/// Compiles a unit with rustc, passing what cargo passes.
-pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(unit.config.as_deref())?;
-    let host = Host::read(&config)?;
-    let target = unit.target()?;
-    let deps = Dep::read(&unit.deps)?;
-    let test = unit.mode == Mode::Test;
-    let hash = info::hash(out);
-    let crate_name = target.crate_name();
-    let profile = &unit.profile;
+/// The units a unit depends on that are compiled, and the build script runs of its own package.
+fn split<'a>(unit: &Unit, deps: &'a [Dep]) -> (Vec<&'a Dep>, Vec<&'a Dep>) {
+    let compiled = deps.iter().filter(|dep| !dep.is_run()).collect();
+    let runs = deps
+        .iter()
+        .filter(|dep| dep.is_run() && dep.package() == unit.package)
+        .collect();
+    (compiled, runs)
+}
 
+fn search_paths(compiled: &[&Dep]) -> Vec<String> {
+    unique(
+        compiled
+            .iter()
+            .filter(|dep| dep.kind() != "build-script")
+            .flat_map(|dep| {
+                let mut paths = vec![dep.out.to_string_lossy().into_owned()];
+                if dep.info["procMacro"] != true {
+                    paths.extend(dep.strings("searchPaths").into_iter().map(str::to_owned));
+                }
+                paths
+            }),
+    )
+}
+
+fn extern_args(unit: &Unit, target: &Target, compiled: &[&Dep]) -> Vec<String> {
+    let mut args = Vec::new();
+    for dep in compiled {
+        let name = unit.entry["externs"][&dep.key]
+            .as_str()
+            .or_else(|| dep.info["crateName"].as_str())
+            .unwrap_or_default();
+        for file in dep.strings("linkable") {
+            args.extend(["--extern".to_owned(), format!("{name}={file}")]);
+        }
+    }
+    if target.crate_types.iter().any(|kind| kind == "proc-macro") {
+        args.extend(["--extern".to_owned(), "proc_macro".to_owned()]);
+    }
+    args
+}
+
+/// The build script runs whose libraries a unit links: its own package's, unless it's a build
+/// script, and those of the units it links.
+fn scripts(
+    target: &Target,
+    runs: &[&Dep],
+    compiled: &[&Dep],
+) -> io::Result<(Vec<String>, Vec<Dep>)> {
+    let mut to_link: Vec<String> = Vec::new();
+    if target.kind != Kind::BuildScript {
+        to_link.extend(
+            runs.iter()
+                .map(|run| run.out.to_string_lossy().into_owned()),
+        );
+    }
+    for dep in compiled {
+        if dep.info["forHost"] != true && !dep.strings("linkable").is_empty() {
+            to_link.extend(dep.strings("toLink").into_iter().map(str::to_owned));
+        }
+    }
+    let to_link = unique(to_link);
+    let scripts = Dep::read(
+        &to_link
+            .iter()
+            .map(|path| (String::new(), PathBuf::from(path)))
+            .collect::<Vec<_>>(),
+    )?;
+    Ok((to_link, scripts))
+}
+
+/// The `-L` paths of build scripts, with whether each is outside of the script's out dir.
+fn library_paths(scripts: &[Dep]) -> Vec<(bool, &str)> {
+    let mut library_paths: Vec<(bool, &str)> = scripts
+        .iter()
+        .flat_map(|script| {
+            let out_dir = script.info["outDir"].as_str().unwrap_or_default();
+            script.strings("libraryPaths").into_iter().map(move |path| {
+                let dir = path.split_once('=').map_or(path, |(_, dir)| dir);
+                (!dir.starts_with(out_dir), path)
+            })
+        })
+        .collect();
+    library_paths.sort_by_key(|(external, _)| *external);
+    library_paths
+}
+
+fn library_dir(path: &str) -> &str {
+    path.split_once('=').map_or(path, |(_, dir)| dir)
+}
+
+/// The cfgs of a unit's features, and the cfgs rustc should expect.
+fn feature_args(unit: &Unit) -> Vec<String> {
+    let mut args = Vec::new();
+    for feature in unit.features() {
+        args.extend(["--cfg".to_owned(), format!("feature=\"{feature}\"")]);
+    }
+    let declared: Vec<String> = unit
+        .manifest
+        .features
+        .iter()
+        .map(|feature| format!("\"{feature}\""))
+        .collect();
+    args.extend([
+        "--check-cfg".to_owned(),
+        "cfg(docsrs,test)".to_owned(),
+        "--check-cfg".to_owned(),
+        format!("cfg(feature, values({}))", declared.join(", ")),
+    ]);
+    args
+}
+
+fn lto_args(unit: &Unit) -> Vec<String> {
+    let lto = match unit.entry.get("lto") {
+        Some(lto) => strings(lto),
+        None => vec!["embed-bitcode=no".to_owned()],
+    };
+    lto.into_iter()
+        .flat_map(|flag| ["-C".to_owned(), flag])
+        .collect()
+}
+
+/// The rustc input and working directory of a unit's target: workspace packages are compiled from
+/// the workspace root, like cargo does.
+fn input(unit: &Unit, target: &Target) -> io::Result<(PathBuf, PathBuf)> {
     let source = unit.dir.join(&target.path);
-    let (input, cwd) = match &unit.root {
+    Ok(match &unit.root {
         Some(root) => (
             source
                 .strip_prefix(root)
@@ -201,7 +315,21 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
             root.clone(),
         ),
         None => (source, unit.dir.clone()),
-    };
+    })
+}
+
+/// Compiles a unit with rustc, passing what cargo passes.
+pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
+    let config = Config::read(unit.config.as_deref())?;
+    let host = Host::read(&config)?;
+    let target = unit.target()?;
+    let deps = Dep::read(&unit.deps)?;
+    let test = unit.mode == Mode::Test;
+    let hash = info::hash(out);
+    let crate_name = target.crate_name();
+    let profile = &unit.profile;
+
+    let (input, cwd) = input(unit, &target)?;
     let mut rustc = Process::new("rustc", cwd);
     host::package_env(&mut rustc, unit);
     if target.is_executable() {
@@ -258,18 +386,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     } else if test {
         rustc.args(["--cfg", "test"]);
     }
-    for feature in unit.features() {
-        rustc.arg("--cfg").arg(format!("feature=\"{feature}\""));
-    }
-    let declared: Vec<String> = unit
-        .manifest
-        .features
-        .iter()
-        .map(|feature| format!("\"{feature}\""))
-        .collect();
-    rustc
-        .args(["--check-cfg", "cfg(docsrs,test)", "--check-cfg"])
-        .arg(format!("cfg(feature, values({}))", declared.join(", ")));
+    rustc.args(feature_args(unit));
     rustc
         .arg("-C")
         .arg(format!("metadata={hash}"))
@@ -281,41 +398,15 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     rustc.arg("--out-dir").arg(out.to_string_lossy());
     rustc.args(strip_args(profile));
 
-    let compiled: Vec<&Dep> = deps.iter().filter(|dep| !dep.is_run()).collect();
-    let runs: Vec<&Dep> = deps
-        .iter()
-        .filter(|dep| dep.is_run() && dep.package() == unit.package)
-        .collect();
-    let search_paths: Vec<String> = unique(
-        compiled
-            .iter()
-            .filter(|dep| dep.kind() != "build-script")
-            .flat_map(|dep| {
-                let mut paths = vec![dep.out.to_string_lossy().into_owned()];
-                if dep.info["procMacro"] != true {
-                    paths.extend(dep.strings("searchPaths").into_iter().map(str::to_owned));
-                }
-                paths
-            }),
-    );
+    let (compiled, runs) = split(unit, &deps);
+    let search_paths = search_paths(&compiled);
     for path in &search_paths {
         rustc.arg("-L").arg(format!("dependency={path}"));
     }
     if let Some(run) = runs.first() {
         rustc.env("OUT_DIR", run.info["outDir"].as_str().unwrap_or_default());
     }
-    for dep in &compiled {
-        let name = unit.entry["externs"][&dep.key]
-            .as_str()
-            .or_else(|| dep.info["crateName"].as_str())
-            .unwrap_or_default();
-        for file in dep.strings("linkable") {
-            rustc.arg("--extern").arg(format!("{name}={file}"));
-        }
-    }
-    if target.crate_types.iter().any(|kind| kind == "proc-macro") {
-        rustc.args(["--extern", "proc_macro"]);
-    }
+    rustc.args(extern_args(unit, &target, &compiled));
     if matches!(target.kind, Kind::Test | Kind::Bench) {
         let mut bins: BTreeMap<&str, String> = compiled
             .iter()
@@ -347,44 +438,12 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     }
     rustc.arg("--force-warn=unused_crate_dependencies");
 
-    let mut to_link: Vec<String> = Vec::new();
-    if target.kind != Kind::BuildScript {
-        to_link.extend(
-            runs.iter()
-                .map(|run| run.out.to_string_lossy().into_owned()),
-        );
-    }
-    for dep in &compiled {
-        if dep.info["forHost"] != true && !dep.strings("linkable").is_empty() {
-            to_link.extend(dep.strings("toLink").into_iter().map(str::to_owned));
-        }
-    }
-    let to_link = unique(to_link);
-    let scripts = Dep::read(
-        &to_link
-            .iter()
-            .map(|path| (String::new(), PathBuf::from(path)))
-            .collect::<Vec<_>>(),
-    )?;
-    let mut library_paths: Vec<(bool, &str)> = scripts
-        .iter()
-        .flat_map(|script| {
-            let out_dir = script.info["outDir"].as_str().unwrap_or_default();
-            script.strings("libraryPaths").into_iter().map(move |path| {
-                let dir = path.split_once('=').map_or(path, |(_, dir)| dir);
-                (!dir.starts_with(out_dir), path)
-            })
-        })
-        .collect();
-    library_paths.sort_by_key(|(external, _)| *external);
+    let (to_link, scripts) = scripts(&target, &runs, &compiled)?;
+    let library_paths = library_paths(&scripts);
     let native_dirs: Vec<String> = library_paths
         .iter()
         .filter(|(external, _)| !external)
-        .map(|(_, path)| {
-            path.split_once('=')
-                .map_or(*path, |(_, dir)| dir)
-                .to_owned()
-        })
+        .map(|(_, path)| library_dir(path).to_owned())
         .collect();
     for (_, path) in library_paths {
         rustc.args(["-L", path]);
@@ -465,6 +524,91 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         "searchPaths": search_paths,
         "toLink": to_link,
         "testEnv": env,
+    });
+    info::write(out, &info, &line)
+}
+
+/// Runs the doctests of a library with rustdoc, passing what cargo passes.
+pub fn doctest(unit: &Unit, out: &Path) -> io::Result<()> {
+    let config = Config::read(unit.config.as_deref())?;
+    let host = Host::read(&config)?;
+    let target = unit.target()?;
+    let deps = Dep::read(&unit.deps)?;
+    let (compiled, runs) = split(unit, &deps);
+    let crate_name = target.crate_name();
+    let (input, cwd) = input(unit, &target)?;
+    let scripts = Dep::read(
+        &unit
+            .scripts
+            .iter()
+            .map(|out| (String::new(), out.clone()))
+            .collect::<Vec<_>>(),
+    )?;
+    let library_paths = library_paths(&scripts);
+    let native_dirs: BTreeSet<&str> = library_paths.iter().map(|(_, path)| *path).collect();
+
+    let mut rustdoc = Process::new("rustdoc", cwd);
+    let internal = library_paths
+        .iter()
+        .filter(|(external, _)| !external)
+        .map(|(_, path)| library_dir(path).to_owned())
+        .collect();
+    for (name, value) in test_env(unit, &host, &runs, &compiled, internal)? {
+        rustdoc.env(name, value);
+    }
+    rustdoc.env("CARGO_CRATE_NAME", &crate_name);
+    if let Some(run) = runs.first() {
+        rustdoc.env("OUT_DIR", run.info["outDir"].as_str().unwrap_or_default());
+    }
+
+    rustdoc.arg(format!("--edition={}", target.edition));
+    for kind in &target.crate_types {
+        rustdoc.args(["--crate-type", kind]);
+    }
+    rustdoc
+        .args(["--color", "never", "--crate-name", &crate_name, "--test"])
+        .arg(input.to_string_lossy())
+        .arg("--test-run-directory")
+        .arg(unit.dir.to_string_lossy());
+    let panic = unit.profile["panic"].as_str().unwrap_or("unwind");
+    if panic != "unwind" {
+        rustdoc.arg("-C").arg(format!("panic={panic}"));
+    }
+    for path in native_dirs {
+        rustdoc.args(["-L", path]);
+    }
+    rustdoc.args(unit.manifest.lint_flags.iter().cloned());
+    rustdoc.args(extern_args(unit, &target, &compiled));
+    for path in search_paths(&compiled) {
+        rustdoc.arg("-L").arg(format!("dependency={path}"));
+    }
+    rustdoc.args(lto_args(unit));
+    rustdoc.args(feature_args(unit));
+    for run in &runs {
+        for cfg in run.strings("cfgs") {
+            rustdoc.args(["--cfg", cfg]);
+        }
+        for check_cfg in run.strings("checkCfgs") {
+            rustdoc.args(["--check-cfg", check_cfg]);
+        }
+        for (link_target, arg) in run.pairs("linkerArgs") {
+            if applies_to(&LinkArgTarget::from_json(link_target)?, &target, true) {
+                rustdoc.arg("-C").arg(format!("link-arg={arg}"));
+            }
+        }
+    }
+    rustdoc.args(["--error-format", "human"]);
+
+    rustdoc.env_defaults(&host.env);
+    let line = rustdoc.line();
+    eprintln!("{line}");
+    fs::create_dir_all(out)?;
+    rustdoc.output(Stdio::inherit())?;
+    let info = json!({
+        "package": unit.package,
+        "kind": "doctest",
+        "name": target.name,
+        "crateName": crate_name,
     });
     info::write(out, &info, &line)
 }

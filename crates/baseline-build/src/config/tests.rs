@@ -54,6 +54,7 @@ fn settings_baseline_can_not_apply_are_an_error() {
     assert!(config("[env]\nKEY = { value = \"dir\", relative = true }\n").is_err());
     assert!(config("[env]\nCARGO_HOME = \"home\"\n").is_err());
     assert!(config("[target.'cfg(unix)']\nlinker = \"clang\"\n").is_err());
+    assert!(config("[build]\nrustdocflags = [\"--cfg=docs\"]\n").is_err());
     assert!(config("[registry]\nglobal-min-publish-age = \"7 days\"\n").is_ok());
 }
 

@@ -11,7 +11,12 @@ use toml::{Table, Value};
 use crate::cfg::{self, Cfg};
 use crate::invalid;
 
-const UNSUPPORTED: [&str; 3] = ["build.target", "build.rustc-wrapper", "build.rustc"];
+const UNSUPPORTED: [&str; 4] = [
+    "build.target",
+    "build.rustc-wrapper",
+    "build.rustc",
+    "build.rustdocflags",
+];
 
 fn flags(value: &Value) -> io::Result<Vec<String>> {
     match value {

@@ -89,3 +89,30 @@ fn paths_tests_get_from_cargo_are_set_but_not_compared() {
     assert_eq!(a[0].env["CARGO_TARGET_TMPDIR"], "<CARGO_TARGET_TMPDIR>");
     assert_eq!(a[0].env["CARGO_BIN_EXE_my-app"], "<CARGO_BIN_EXE_my-app>");
 }
+
+#[test]
+fn doctests_are_keyed_by_their_library_and_listing_them_is_left_out() {
+    let log = |dir: &str, extra: &str| {
+        format!(
+            "     Running `CARGO_PKG_NAME=dep CARGO_PKG_VERSION=1.0.0 CARGO_MANIFEST_DIR={dir}/dep rustc --crate-name dep dep/src/lib.rs --crate-type lib -C extra-filename=-1 --out-dir {dir}/t`
+     Running `CARGO_PKG_NAME=dep CARGO_PKG_VERSION=1.0.0 CARGO_MANIFEST_DIR={dir}/dep rustdoc --edition=2021 --crate-type lib --crate-name dep --test dep/src/lib.rs --test-run-directory {dir}/dep{extra} --extern dep={dir}/t/libdep-1.rlib --error-format human`
+"
+        )
+    };
+    let cargo = units(&parse(&log("/a", " --test-args --list")).expect("parsed")).expect("units");
+    let baseline = units(&parse(&log("/b", "")).expect("parsed")).expect("units");
+    assert_eq!(cargo, baseline);
+    assert_eq!(cargo[1].key, "dep@1.0.0 doctest dep/src/lib.rs");
+    assert_eq!(
+        cargo[1].args,
+        [
+            "--crate-name dep",
+            "--crate-type lib",
+            "--edition 2021",
+            "--extern dep=<dep@1.0.0 lib dep/src/lib.rs>",
+            "--test",
+            "--test-run-directory <dep@1.0.0>",
+            "dep/src/lib.rs",
+        ]
+    );
+}

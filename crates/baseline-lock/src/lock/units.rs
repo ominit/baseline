@@ -99,18 +99,13 @@ fn package<'a>(unit: &Value, packages: &'a HashMap<String, Package>) -> io::Resu
 }
 
 /// The key of a unit: its package and target, what cargo does with it if that isn't compiling,
-/// and whether it runs during the build. Doctests have none, since they aren't compiled ahead of
-/// running.
-fn key(
-    unit: &Value,
-    host: bool,
-    packages: &HashMap<String, Package>,
-) -> io::Result<Option<String>> {
+/// and whether it runs during the build.
+fn key(unit: &Value, host: bool, packages: &HashMap<String, Package>) -> io::Result<String> {
     let mode = match unit["mode"].as_str().unwrap_or_default() {
         "build" => "",
         "run-custom-build" => " run",
         "test" => " test",
-        "doctest" => return Ok(None),
+        "doctest" => " doctest",
         other => return Err(invalid(format!("units of mode {other} aren't supported"))),
     };
     let target = &unit["target"];
@@ -127,10 +122,10 @@ fn key(
         )
     };
     let host = if host { " host" } else { "" };
-    Ok(Some(format!(
+    Ok(format!(
         "{} {name}{mode}{host}",
         package(unit, packages)?.key
-    )))
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,7 +306,7 @@ fn defaults(target: &Value, package: &Package) -> (String, &'static str, String)
 fn entry(
     unit: &Value,
     units: &[Value],
-    keys: &[Option<String>],
+    keys: &[String],
     lto: Option<Lto>,
     packages: &HashMap<String, Package>,
     profiles: &mut Map<String, Value>,
@@ -356,8 +351,7 @@ fn entry(
         let index = index(dependency)?;
         let key = keys
             .get(index)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| invalid(format!("a unit depends on a doctest: {dependency}")))?;
+            .ok_or_else(|| invalid(format!("no unit {index}")))?;
         if deps.contains(key) {
             return Err(invalid(format!("a unit depends twice on {key}")));
         }
@@ -419,20 +413,22 @@ pub fn graph(
 
     let mut entries = Map::new();
     for ((unit, key), lto) in units.iter().zip(&keys).zip(ltos) {
-        if let Some(key) = key
-            && entries
-                .insert(
-                    key.clone(),
-                    entry(unit, units, &keys, lto, packages, profiles)?,
-                )
-                .is_some()
+        if entries
+            .insert(
+                key.clone(),
+                entry(unit, units, &keys, lto, packages, profiles)?,
+            )
+            .is_some()
         {
             return Err(invalid(format!("two units have the key {key}")));
         }
     }
     let roots: Vec<&String> = roots
         .into_iter()
-        .filter_map(|root| keys.get(root).and_then(Option::as_ref))
-        .collect();
+        .map(|root| {
+            keys.get(root)
+                .ok_or_else(|| invalid(format!("no unit {root}")))
+        })
+        .collect::<io::Result<_>>()?;
     Ok(json!({"roots": roots, "units": entries}))
 }

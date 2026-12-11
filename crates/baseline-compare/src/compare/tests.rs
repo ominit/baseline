@@ -63,3 +63,11 @@ fn units_with_the_same_key_pair_with_their_closest_match() {
     let report = compare(&cargo, &baseline);
     assert_eq!((report.matching, report.differences), (2, 0));
 }
+
+#[test]
+fn a_command_run_twice_is_one_unit() {
+    let once = [unit("a", &["--cfg x"], &[])];
+    let twice = [unit("a", &["--cfg x"], &[]), unit("a", &["--cfg x"], &[])];
+    let report = compare(&twice, &once);
+    assert_eq!((report.matching, report.differences), (1, 0));
+}

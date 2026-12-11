@@ -135,6 +135,9 @@
       mkdir -p "$out"
       cargo build --release --workspace -vv > "$out/release.log" 2>&1 || (cat "$out/release.log"; exit 1)
       cargo test --workspace --no-run -vv > "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
+      ${lib.optionalString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.test.units)) ''
+        cargo test --workspace --doc -vv -- --list >> "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
+      ''}
     '';
   };
 

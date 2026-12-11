@@ -38,6 +38,7 @@ pub enum Mode {
     Build,
     Run,
     Test,
+    Doctest,
 }
 
 /// What a unit compiles, with what cargo assumes when the lock leaves it out.
@@ -106,6 +107,8 @@ pub struct Unit {
     pub primary: bool,
     pub config: Option<PathBuf>,
     pub deps: Vec<(String, PathBuf)>,
+    /// For a doctest, the build script runs of the whole build, whose library paths rustdoc gets.
+    pub scripts: Vec<PathBuf>,
     pub manifest: Manifest,
     target: String,
 }
@@ -133,6 +136,7 @@ impl Unit {
             match word {
                 "run" => mode = Mode::Run,
                 "test" => mode = Mode::Test,
+                "doctest" => mode = Mode::Doctest,
                 "host" => {}
                 _ => return Err(invalid(format!("{key} isn't the key of a unit"))),
             }
@@ -164,6 +168,12 @@ impl Unit {
             root: path(&spec["root"]),
             primary: spec["primary"] == true,
             config: path(&spec["config"]),
+            scripts: spec["scripts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(path)
+                .collect(),
             deps,
             entry,
             key,

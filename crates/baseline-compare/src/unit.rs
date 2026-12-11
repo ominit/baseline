@@ -39,6 +39,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--remap-path-prefix",
     "--sysroot",
     "--target",
+    "--test-args",
+    "--test-run-directory",
     "--warn",
     "-A",
     "-C",
@@ -57,6 +59,7 @@ const IGNORED_OPTIONS: &[&str] = &[
     "--error-format",
     "--json",
     "--out-dir",
+    "--test-args",
 ];
 
 const IGNORED_CODEGEN: &[&str] = &["metadata=", "extra-filename=", "incremental="];
@@ -114,8 +117,10 @@ fn parse_args(args: &[String]) -> Vec<Arg> {
     parsed
 }
 
+/// A command of rustc, or of rustdoc running doctests.
 struct Rustc {
     args: Vec<Arg>,
+    doctest: bool,
 }
 
 impl Rustc {
@@ -136,6 +141,9 @@ impl Rustc {
     }
 
     fn kind(&self) -> String {
+        if self.doctest {
+            return "doctest".to_owned();
+        }
         if self.args.contains(&Arg::Flag("--test".to_owned())) {
             return "test".to_owned();
         }
@@ -198,10 +206,10 @@ fn package(command: &Command) -> Result<String, String> {
     }
 }
 
-fn is_rustc(command: &Command) -> bool {
+fn program(command: &Command) -> Option<&str> {
     Path::new(&command.program)
         .file_name()
-        .is_some_and(|name| name == "rustc")
+        .and_then(|name| name.to_str())
 }
 
 struct Paths {
@@ -232,8 +240,9 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
     let rustc: Vec<Option<Rustc>> = commands
         .iter()
         .map(|command| {
-            is_rustc(command).then(|| Rustc {
+            matches!(program(command), Some("rustc" | "rustdoc")).then(|| Rustc {
                 args: parse_args(&command.args),
+                doctest: program(command) == Some("rustdoc"),
             })
         })
         .collect();

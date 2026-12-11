@@ -126,6 +126,11 @@
 
   graph = name: let
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
+    doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
+    runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (map (item: item.key) (builtins.genericClosure {
+      startSet = map (key: {inherit key;}) doctests;
+      operator = item: map (key: {inherit key;}) (data.${name}.units.${item.key}.deps or []);
+    }));
     units = lib.mapAttrs (key: entry: let
       package = packageOf key;
       inputs = inputsOf (nameOf package);
@@ -139,13 +144,18 @@
         strictDeps = true;
         nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
         inherit (inputs) buildInputs env;
-        unit = builtins.toJSON {
-          inherit key entry config;
-          profile = data.profiles.${entry.profile};
-          inherit (sources.${package}) dir root;
-          primary = primary ? ${package};
-          deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
-        };
+        unit = builtins.toJSON (
+          {
+            inherit key entry config;
+            profile = data.profiles.${entry.profile};
+            inherit (sources.${package}) dir root;
+            primary = primary ? ${package};
+            deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
+          }
+          // lib.optionalAttrs (lib.hasSuffix " doctest" key) {
+            scripts = map (run: "${units.${run}}") runs;
+          }
+        );
         passAsFile = ["unit"];
         buildPhase = ''
           runHook preBuild
@@ -221,10 +231,12 @@
       pkgs.runCommand "${name}-tests-${versionOf package}" {
         nativeBuildInputs = [pkgs.jq];
         units = unitList test (builtins.filter (lib.hasSuffix " test") (rootsOf "test" package));
-        passAsFile = ["units"];
+        doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") (rootsOf "test" package));
+        passAsFile = ["units" "doctests"];
       } ''
         mkdir -p "$out/tests"
         ln -s ${sources.${package}.dir} "$out/src"
+        cp "$doctestsPath" "$out/doctests"
         while read -r unit; do
           info="$unit/nix-support/baseline-unit.json"
           file=$(jq -r '.bin | split("/") | last' "$info")

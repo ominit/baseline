@@ -192,17 +192,24 @@ fn whether_units_build_incrementally_is_left_out() {
 }
 
 #[test]
-fn doctests_are_left_out() {
+fn doctests_are_units_that_depend_on_their_library() {
     let dir = workspace();
     let root = dir.path().canonicalize().expect("canonical");
     let mut units = build(&root);
     let mut doctest = units["units"][4].clone();
     doctest["mode"] = "doctest".into();
+    depend(&mut doctest, 4, "dep");
     units["units"].as_array_mut().expect("units").push(doctest);
     units["roots"] = json!([0, 5]);
     let graph = graph(&units, &packages(&root), &mut Map::new()).expect("a graph");
-    assert_eq!(graph["units"].as_object().expect("units").len(), 5);
-    assert_eq!(graph["roots"], json!(["app bin:app"]));
+    assert_eq!(
+        graph["roots"],
+        json!(["app bin:app", "dep@1.0.0 lib doctest"])
+    );
+    assert_eq!(
+        graph["units"]["dep@1.0.0 lib doctest"],
+        json!({"profile": "release-142374a2", "features": ["std"], "deps": ["dep@1.0.0 lib"]})
+    );
 }
 
 #[test]

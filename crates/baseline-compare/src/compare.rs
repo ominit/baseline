@@ -13,14 +13,21 @@ pub struct Report {
 }
 
 /// The units each side runs that the other doesn't, and the arguments and environment variables
-/// that differ between the units both run. Lines starting with `-` are cargo's, `+` baseline's.
+/// that differ between the units both run. Lines starting with `-` are cargo's, `+` baseline's. A
+/// side that runs the same command twice runs one unit, as when cargo reruns a build script.
 pub fn compare(cargo: &[Unit], baseline: &[Unit]) -> Report {
     let mut groups: BTreeMap<&str, (Vec<&Unit>, Vec<&Unit>)> = BTreeMap::new();
     for unit in cargo {
-        groups.entry(&unit.key).or_default().0.push(unit);
+        let group = &mut groups.entry(&unit.key).or_default().0;
+        if !group.contains(&unit) {
+            group.push(unit);
+        }
     }
     for unit in baseline {
-        groups.entry(&unit.key).or_default().1.push(unit);
+        let group = &mut groups.entry(&unit.key).or_default().1;
+        if !group.contains(&unit) {
+            group.push(unit);
+        }
     }
     let mut report = Report {
         text: String::new(),

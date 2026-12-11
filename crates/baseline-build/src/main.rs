@@ -38,6 +38,7 @@ fn main() -> ExitCode {
     let result = Unit::read(&args.unit).and_then(|unit| match unit.mode {
         Mode::Run => run::run(&unit, &args.out),
         Mode::Build | Mode::Test => compile::compile(&unit, &args.out),
+        Mode::Doctest => compile::doctest(&unit, &args.out),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
