@@ -71,7 +71,11 @@ def main [
                 rm -rf $tmp
             }
         }
-        print (perf compare ($measured | each { get 0 } | math sum) ($measured | each { get 1 } | math sum))
+        let totals = [0 1] | each {|index|
+            let rows = $measured | each { get $index }
+            $rows | math sum | update "peak rss" ($rows | get "peak rss" | math max)
+        }
+        print (perf compare $totals.0 $totals.1)
     }
     if ($failures | is-not-empty) { exit 1 }
 }

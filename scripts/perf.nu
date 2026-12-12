@@ -90,22 +90,32 @@ def critical-path [graph: table<drv: string, inputs: list<string>>, times: recor
     $finish | values | append 0sec | math max
 }
 
-def eval-stats [flake: string, system: string]: nothing -> record {
-    let file = mktemp --tmpdir
-    let result = with-env {NIX_SHOW_STATS: "1" NIX_SHOW_STATS_PATH: $file} {
-        nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+export def eval-stats [flake: string, system: string]: nothing -> record {
+    let tmp = mktemp -d
+    try {
+        let file = $tmp | path join stats.json
+        let rss = $tmp | path join rss
+        let result = with-env {NIX_SHOW_STATS: "1" NIX_SHOW_STATS_PATH: $file} {
+            ^time -f '%M' -o $rss nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+        }
+        if $result.exit_code != 0 {
+            error make {msg: $"evaluating checks of ($flake) failed:\n($result.stderr)"}
+        }
+        let stats = open $file
+        {
+            "eval cpu time": ($stats.cpuTime * 1sec)
+            "peak rss": ((open --raw $rss | str trim | into int) * 1kib)
+            "function calls": $stats.nrFunctionCalls
+            thunks: $stats.nrThunks
+            "bytes allocated": ($stats.gc.totalBytes | into filesize)
+        }
+    } finally {
+        rm -rf $tmp
     }
-    let stats = open --raw $file | from json
-    rm $file
-    if $result.exit_code != 0 {
-        error make {msg: $"evaluating checks of ($flake) failed:\n($result.stderr)"}
-    }
-    {
-        "eval cpu time": ($stats.cpuTime * 1sec)
-        "function calls": $stats.nrFunctionCalls
-        thunks: $stats.nrThunks
-        "bytes allocated": ($stats.gc.totalBytes | into filesize)
-    }
+}
+
+export def medians [samples: table]: nothing -> record {
+    $samples | columns | reduce --fold {} {|column, medians| $medians | insert $column ($samples | get $column | math median) }
 }
 
 # Measures both baselines `runs` times, alternating between them, and returns
@@ -135,7 +145,7 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
     } | flatten
     [0 1] | each {|index|
         let mine = $samples | where index == $index | reject index
-        let medians = $mine | columns | reduce --fold {} {|column, medians| $medians | insert $column ($mine | get $column | math median) }
+        let medians = medians $mine
         if $builds { {"changed derivations": ($graphs | get $index | length)} | merge $medians } else { $medians }
     }
 }

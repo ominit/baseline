@@ -8,7 +8,12 @@
     ];
   };
 
-  perSystem = {baseline, ...}: {
+  perSystem = {
+    baseline,
+    pkgs,
+    ...
+  }: {
+    baseline.devShell.packages = [pkgs.time];
     packages = baseline.crates;
   };
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
 use std assert
+use perf.nu
 use project.nu
 use units.nu
 
@@ -89,7 +90,33 @@ helper = { path = "../../helper" }
     check 'test-only dependency' $before $after helper
 }
 
-def main [] {
+def build [paths: record] {
+    let drvs = $paths.packages | values | each { $in + '^*' }
+    let result = nix build --no-link ...$drvs | complete
+    if $result.exit_code != 0 { error make {msg: $result.stderr} }
+}
+
+def benchmark [runs: int] {
+    let system = nix eval --raw --impure --expr builtins.currentSystem
+    let manifest = open --raw Cargo.toml
+    build (units paths $env.PWD)
+    let samples = 1..$runs | each {
+        $manifest + $"\n[workspace.metadata]\nprobe = \"(random uuid)\"\n" | save -f Cargo.toml
+        let stats = perf eval-stats $env.PWD $system
+        let clean = units paths $env.PWD
+        let full = timeit { build $clean }
+        let edits = [crate-0009 crate-0003] | each {|member|
+            let paths = edited-paths $member
+            timeit { build $paths }
+        }
+        $stats | merge {clean: $full leaf: $edits.0 shared: $edits.1}
+    }
+    $manifest | save -f Cargo.toml
+    print (perf medians $samples)
+}
+
+def main [--perf, --runs: int = 3] {
+    assert ($runs > 0) "--runs must be positive"
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen
@@ -100,6 +127,7 @@ def main [] {
         project generate $bin $baseline $dir 0 10
         do {
             cd $dir
+            if $perf { benchmark $runs }
             test $baseline $tmp
         }
     } finally {
