@@ -1,10 +1,12 @@
 #!/usr/bin/env nu
 
 use perf.nu
+use units.nu
 
-# Writes workspaces with baseline-gen and builds their `cargo-test`, `units` and
-# `release-outputs` checks and baseline's per-member test checks against a
-# baseline flake, then lists the derivations and tests that failed. Run it from
+# Writes workspaces with baseline-gen, builds their per-member test checks
+# against a baseline flake and compares the commands baseline's builder runs
+# with cargo's, then lists the derivations and tests that failed and saves the
+# comparison of a workspace whose commands differ in its units.txt. Run it from
 # `nix develop`. With --perf it also measures every workspace under a second
 # baseline and prints the totals of both.
 def main [
@@ -21,9 +23,10 @@ def main [
     let root = $env.FILE_PWD | path dirname
     let after = $after | default $"git+file://($root)"
     let out = $out | default ($root | path join target test-generated)
-    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-lock
+    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-lock --package baseline-compare
     let generator = $root | path join target release baseline-gen
     let lock = $root | path join target release baseline-lock
+    let compare = $root | path join target release baseline-compare
 
     let results = $seeds | par-each --threads $jobs {|seed|
         let dir = $out | path join $"($crates)-($seed)"
@@ -34,7 +37,7 @@ def main [
         ^$lock Cargo.lock
 
         let flake = $"path:($dir)#checks.x86_64-linux"
-        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.elem name ["cargo-test" "release-outputs" "units"] || builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
+        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
         if $checks.exit_code != 0 {
             error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
         }
@@ -46,7 +49,12 @@ def main [
         | uniq
         | sort
         let tests = $build.stderr | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
-        {seed: $seed ok: ($build.exit_code == 0) failed: ($failed | str join " ") tests: ($tests | str join ", ")}
+        let units = units compare $"path:($dir)" $after $compare
+        if not $units.ok {
+            $units.report | save --force ($dir | path join units.txt)
+        }
+        let failed = if $units.ok { $failed } else { $failed | append units }
+        {seed: $seed ok: ($build.exit_code == 0 and $units.ok) failed: ($failed | str join " ") tests: ($tests | str join ", ")}
     } | sort-by seed
 
     let failures = $results | where not ok | reject ok

@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
 use perf.nu
+use units.nu
 
 def build [drvs: list<string>]: nothing -> table<drv: string, status: string> {
     if ($drvs | is-empty) {
@@ -58,7 +59,9 @@ def test [project: string, system: string, before: any, after: string]: nothing 
 # Evaluates the packages and checks of projects that use baseline under two
 # baselines, then builds what changed. Whatever fails with the new baseline is
 # also built with the old one, so the report tells new failures apart from old
-# ones.
+# ones. It also builds each project with cargo and with baseline's builder under
+# the new baseline and compares the commands the two run. Run it from
+# `nix develop`.
 def main [
     ...projects: string # Flake references or checkouts of the projects, the ones in projects.nuon and projects.local.nuon by default.
     --before: string # Flake reference of the old baseline, the one in each project's flake.lock by default.
@@ -77,16 +80,20 @@ def main [
     } else { $projects }
     let after = $after | default $"git+file://($root)"
     let system = nix eval --raw --impure --expr builtins.currentSystem
+    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-compare
+    let compare = $root | path join target release baseline-compare
 
     let broken = $projects | each {|project|
         let project = if ($project | path exists) { $project | path expand } else { $project }
         print $"(ansi attr_bold)($project)(ansi reset)"
         let broken = test $project $system $before $after
+        let units = units compare $project $after $compare
+        print $units.report
         if $perf {
             let measured = perf measure $project $system $before $after $runs --builds=$builds
             print (perf compare $measured.0 $measured.1)
         }
-        $broken
+        $broken + (if $units.ok { 0 } else { 1 })
     } | math sum
     if $broken > 0 { exit 1 }
 }

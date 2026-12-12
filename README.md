@@ -36,8 +36,8 @@ It aims for correct, fast and granular builds that cache well, with as little se
 ## Testing changes
 
 ```sh
-nu scripts/test-project.nu <project>
+nix develop -c nu scripts/test-project.nu [project]
 nix develop -c nu scripts/test-generated.nu
 ```
 
-`test-project.nu` builds a project's packages and checks under its locked baseline and under this checkout, then reports what newly fails. `test-generated.nu` builds random workspaces from `baseline-gen` and checks that they match what cargo builds.
+`test-project.nu` builds a project's packages and checks under its locked baseline and under this checkout, then reports what newly fails. It also checks that the commands baseline's builder runs match what cargo runs. Without a project, it tests the ones in `scripts/projects.nuon` and `scripts/projects.local.nuon`. `test-generated.nu` builds random workspaces from `baseline-gen` and checks that they match what cargo builds.

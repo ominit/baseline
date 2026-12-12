@@ -173,7 +173,12 @@
 in {
   baseline = {
     crates = lib.mapAttrs (_: member: member.build) units.members;
-    inherit testBinaries cargoCommands;
+    inherit testBinaries;
+    unitLogs = {
+      cargo = cargoCommands;
+      release = units.release.log;
+      test = units.test.log;
+    };
     rust = {
       toolchain = rustToolchain;
       inherit rustBin;
@@ -206,12 +211,6 @@ in {
       treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs {
         BASELINE_LOCK_SOURCES = lockSources;
       };
-
-      units = pkgs.runCommand "baseline-units" {} ''
-        ${lib.getExe (baselineTool "baseline-compare")} ${cargoCommands}/release.log ${units.release.log}
-        ${lib.getExe (baselineTool "baseline-compare")} ${cargoCommands}/test.log ${units.test.log}
-        touch "$out"
-      '';
 
       clippy = mkCargoCheck {
         name = "clippy";

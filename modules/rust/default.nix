@@ -36,10 +36,11 @@ in {
           description = "Test executables of the workspace members, built without running them, by crate name.";
         };
 
-        cargoCommands = lib.mkOption {
-          type = lib.types.package;
+        unitLogs = lib.mkOption {
+          type = lib.types.lazyAttrsOf lib.types.package;
           readOnly = true;
-          description = "The `cargo -vv` logs of cargo's release build and test build of the workspace, in release.log and test.log.";
+          internal = true;
+          description = "The commands of the release and test builds of the workspace, as cargo runs them in cargo/release.log and cargo/test.log, and as baseline runs them in release and test.";
         };
 
         rust = {
