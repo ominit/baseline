@@ -41,5 +41,6 @@ in
       release = paths unitLogs.release.byKey;
       test = paths unitLogs.test.byKey;
       packages = paths config.packages;
+      tests = paths config.baseline.testBinaries;
     };
   }

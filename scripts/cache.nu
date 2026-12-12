@@ -1,0 +1,71 @@
+use std assert
+use units.nu
+
+export def snapshot [] {
+    {graph: (open --raw baseline.lock | from json) paths: (units paths $env.PWD)}
+}
+
+def package [key: string] {
+    $key | split row ' ' | first | split row '@' | first
+}
+
+def affected [graph: record, seeds: list<string>] {
+    mut keys = $seeds
+    loop {
+        let previous = $keys
+        let scripts = $previous | any { $in =~ ' build-script run( host)?$' }
+        $keys = $graph.units | columns | where {|key|
+            $key in $previous or ($scripts and ($key ends-with ' doctest')) or (
+                ($graph.units | get $key).deps? | default [] | any { $in in $previous }
+            )
+        }
+        if $keys == $previous { return $keys }
+    }
+}
+
+def expected [before: record, after: record, sources: list<string>] {
+    let roots = $before.roots | append $after.roots | uniq
+    let all = $before.units | merge $after.units
+    let seeds = $all | columns | where {|key|
+        $key in $sources or (package $key) in $sources or ($before.units | get -o $key) != ($after.units | get -o $key)
+    }
+    let keys = [$before $after] | each {|graph| affected $graph ($seeds | where { $in in $graph.units }) } | flatten | uniq
+    let packages = $roots | where { $in in $keys } | each { package $in } | uniq
+    {keys: $keys packages: $packages}
+}
+
+def changes [before: record, after: record, sources: list<string>] {
+    let release = expected $before.release $after.release $sources
+    let test = expected $before.test $after.test $sources
+    {release: $release.keys test: $test.keys packages: $release.packages tests: $test.packages}
+}
+
+export def check [label: string, before: record, after: record, ...sources: string, --also-allowed: list<string> = []] {
+    let required = changes $before.graph $after.graph $sources
+    let allowed = if ($also_allowed | is-empty) { $required } else {
+        changes $before.graph $after.graph ($sources | append $also_allowed)
+    }
+    let counts = [release test packages tests] | each {|group|
+        let old = $before.paths | get $group
+        let new = $after.paths | get $group
+        let changed = $old | columns | append ($new | columns) | uniq | where {|key|
+            ($old | get -o $key) != ($new | get -o $key)
+        }
+        let missing = $required | get $group | where { $in not-in $changed }
+        let extra = $changed | where { $in not-in ($allowed | get $group) }
+        assert ($missing | is-empty) $"($label) ($group) incorrectly cached: ($missing | to nuon)"
+        assert ($extra | is-empty) $"($label) ($group) unexpectedly rebuilt: ($extra | to nuon)"
+        $changed | length
+    }
+    print $"($label) passed. Changed units: release ($counts.0), test ($counts.1). Packages: ($counts.2). Test bundles: ($counts.3)."
+}
+
+export def edit [file: path] {
+    let src = open --raw $file
+    try {
+        "\npub const CACHE_PROBE: usize = 1;\n" | save --append $file
+        snapshot
+    } finally {
+        $src | save -f $file
+    }
+}

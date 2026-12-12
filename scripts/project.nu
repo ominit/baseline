@@ -2,7 +2,7 @@ export def snapshot [flake: string]: nothing -> string {
     nix flake prefetch --json $flake | from json | get storePath
 }
 
-def write-lock [] {
+export def write-lock [] {
     let formatter = '(builtins.getFlake ("path:" + builtins.getEnv "PWD")).formatter'
     nix run --impure --expr $formatter x86_64-linux -- --no-cache --formatters baseline-lock --quiet Cargo.lock
 }
