@@ -1,6 +1,7 @@
 {
   baseline.rust = {
     enable = true;
+    dynamicDerivations.enable = true;
     deny.settings.licenses.allow = [
       "Apache-2.0"
       "MIT"

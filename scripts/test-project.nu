@@ -16,7 +16,7 @@ def build [drvs: list<string>]: nothing -> table<drv: string, status: string> {
     | each { print --stderr $"builder failed: ($in)" }
     | ignore
     $drvs | each {|drv|
-        let built = perf invalid-paths (^nix-store --query --outputs $drv | lines) | is-empty
+        let built = $result.exit_code == 0 or (nix path-info ($drv + "^*") | complete).exit_code == 0
         {drv: $drv status: (if $built { "ok" } else { "failed" })}
     }
 }

@@ -85,6 +85,39 @@ def registry [] {
     cache check 'member dependency features' $root $local crate-0009
 }
 
+def dynamic-package [] {
+    nix build --option allow-import-from-derivation false --no-link --print-out-paths .#crate-0009
+}
+
+def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
+    let dir = $tmp | path join dynamic
+    project generate $bin $baseline $dir 0 10 --dynamic
+    cd $dir
+    nix fmt -- --quiet Cargo.lock
+    assert (not ("baseline.lock" | path exists)) 'dynamic formatter wrote baseline.lock'
+    let original = units generated $dir
+    assert ($original.graph == ($locked.graph | reject git)) 'dynamic plan differs from the lock'
+    assert ($original.paths == $locked.paths) 'dynamic units differ from locked units'
+    'invalid' | save baseline.lock
+    let package = dynamic-package
+    let manifest = 'crates/crate-0003/Cargo.toml'
+    open --raw $manifest | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
+    with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --offline --quiet }
+    let changed = units generated $dir
+    cache check 'dynamic dependency version' $original $changed crate-0003
+    assert ($package == (dynamic-package)) 'dynamic build invalidated an unrelated package'
+    let file = 'crates/crate-0009/src/lib.rs'
+    "\npub const PROBE: usize = 1;\n" | save -a $file
+    let edited = units generated $dir
+    assert ($edited.plan == $changed.plan) 'editing Rust source invalidated the Cargo plan'
+    cache check 'dynamic leaf' $changed $edited crate-0009
+    assert ($package != (dynamic-package)) 'dynamic build reused a changed package'
+    mkdir crates/crate-0009/tests
+    '#[test] fn added() {}' | save crates/crate-0009/tests/added.rs
+    let added = units generated $dir
+    assert ('crate-0009 test:added test' in $added.paths.test) 'Cargo did not discover the new integration test'
+}
+
 def test [baseline: path, tmp: path] {
     formatter
     let original = cache snapshot
@@ -157,7 +190,7 @@ def benchmark [runs: int] {
     print (perf medians $samples)
 }
 
-def main [--perf, --runs: int = 3] {
+def main [--perf, --runs: int = 3, --dynamic] {
     assert ($runs > 0) "--runs must be positive"
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
@@ -169,6 +202,7 @@ def main [--perf, --runs: int = 3] {
         project generate $bin $baseline $dir 0 10
         do {
             cd $dir
+            if $dynamic { dynamic $baseline $bin $tmp (cache snapshot) }
             if $perf { benchmark $runs }
             test $baseline $tmp
         }

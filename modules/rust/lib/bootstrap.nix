@@ -2,8 +2,7 @@
   lib,
   pkgs,
   root,
-}: let
-  pname = "baseline-build";
+}: pname: let
   member = "crates/${pname}";
   manifest = lib.importTOML (root + "/${member}/Cargo.toml");
   inherit (lib.importTOML (root + "/Cargo.toml")) workspace;

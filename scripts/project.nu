@@ -1,3 +1,9 @@
+const units = path self units.nix
+
+def uses-lock [] {
+    nix eval --json --impure --file $units --argstr project $"path:($env.PWD)" usesLock | from json
+}
+
 export def snapshot [flake: string]: nothing -> string {
     nix flake prefetch --json $flake | from json | get storePath
 }
@@ -9,13 +15,17 @@ export def write-lock [] {
 
 export def relock [] {
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --offline --quiet }
-    write-lock
+    if (uses-lock) { write-lock }
 }
 
-export def generate [bin: path, baseline: string, dir: path, seed: int, crates: int] {
+export def generate [bin: path, baseline: string, dir: path, seed: int, crates: int, --dynamic] {
     let generator = $bin | path join baseline-gen
     ^$generator generate --seed $seed --crates $crates --baseline $"path:($baseline)" $dir
     cd $dir
+    if $dynamic {
+        open --raw flake.nix | str replace 'baseline.rust.enable = true;' 'baseline.rust.enable = true;
+          baseline.rust.dynamicDerivations.enable = true;' | save -f flake.nix
+    }
     nix flake lock $"path:($env.PWD)" --output-lock-file flake.lock
     relock
 }
@@ -25,6 +35,6 @@ export def prepare [project: string, baseline: string, dir: path]: nothing -> st
     chmod -R u+w $dir
     cd $dir
     nix flake lock --override-input baseline $"path:($baseline)" --output-lock-file flake.lock
-    write-lock
+    if (uses-lock) { write-lock }
     $dir
 }

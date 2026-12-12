@@ -13,6 +13,7 @@ use units.nu
 def main [
     --after: string # Flake reference of the baseline to test, the working copy by default.
     --before: string = "github:ominit/baseline" # Flake reference of the baseline to compare with --perf.
+    --dynamic
     --perf # Also compare how expensive evaluation is with --before.
     --builds # With --perf, also compare build times.
     --runs: int = 3 # Measurements of each baseline with --perf.
@@ -31,7 +32,7 @@ def main [
     let results = $seeds | par-each --threads $jobs {|seed|
         let dir = $out | path join $"($crates)-($seed)"
         rm --recursive --force $dir
-        project generate $bin $after $dir $seed $crates
+        project generate $bin $after $dir $seed $crates --dynamic=$dynamic
 
         let flake = $"path:($dir)#checks.x86_64-linux"
         let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete

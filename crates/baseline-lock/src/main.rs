@@ -12,12 +12,15 @@ use clap::Parser;
 struct Args {
     /// Files of workspaces, each of which updates the baseline.lock of the nearest Cargo.lock that
     /// it's next to or under.
-    #[arg(required = true)]
+    #[arg(required_unless_present = "plan")]
     files: Vec<PathBuf>,
 
     /// A directory of crate sources from Nix, to run without the network.
     #[arg(long, env = "BASELINE_LOCK_SOURCES")]
     sources: Option<PathBuf>,
+
+    #[arg(long, requires = "sources", conflicts_with = "files")]
+    plan: bool,
 }
 
 fn main() -> io::Result<()> {
@@ -27,6 +30,13 @@ fn main() -> io::Result<()> {
         .as_deref()
         .map(lock::Sources::read)
         .transpose()?;
+    if args.plan {
+        println!(
+            "{}",
+            lock::plan(&std::env::current_dir()?, sources.as_ref())?
+        );
+        return Ok(());
+    }
     let roots: BTreeSet<&Path> = args
         .files
         .iter()

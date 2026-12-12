@@ -1,16 +1,14 @@
 {
   lib,
   pkgs,
-  stdenv,
   root,
-  rustToolchain,
+  templates,
   builder,
   data,
   locked,
   git,
   stale,
-  inputsOf,
-  crates,
+  patches,
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
 
@@ -103,7 +101,7 @@
 
   source = key: let
     fetched = fetch key;
-    patch = crates.${nameOf key}.patch or "";
+    patch = patches.${nameOf key} or "";
     relative = lib.removePrefix fetched.store fetched.dir;
     patched = pkgs.runCommand "${lib.strings.sanitizeDerivationName key}-source" {} ''
       cp -r ${fetched.store} "$out"
@@ -138,36 +136,24 @@
     runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
     units = lib.mapAttrs (key: entry: let
       package = packageOf key;
-      inputs = inputsOf (nameOf package);
+      template = templates.crates.${nameOf package} or templates.default;
     in
-      stdenv.mkDerivation {
-        name = lib.strings.sanitizeDerivationName key;
-        dontUnpack = true;
-        dontConfigure = true;
-        dontInstall = true;
-        dontFixup = true;
-        strictDeps = true;
-        nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
-        inherit (inputs) buildInputs env;
-        unit = builtins.toJSON (
-          {
-            inherit key entry config;
-            profile = data.profiles.${entry.profile};
-            inherit (sources.${package}) dir root;
-            primary = primary ? ${package};
-            deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
-          }
-          // lib.optionalAttrs (lib.hasSuffix " doctest" key) {
-            scripts = map (run: "${units.${run}}") runs;
-          }
-        );
-        passAsFile = ["unit"];
-        buildPhase = ''
-          runHook preBuild
-          ${lib.getExe builder} "$unitPath"
-          runHook postBuild
-        '';
-      })
+      derivation (template
+        // {
+          name = lib.strings.sanitizeDerivationName key;
+          unit = builtins.toJSON (
+            {
+              inherit key entry config;
+              profile = data.profiles.${entry.profile};
+              inherit (sources.${package}) dir root;
+              primary = primary ? ${package};
+              deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
+            }
+            // lib.optionalAttrs (lib.hasSuffix " doctest" key) {
+              scripts = map (run: "${units.${run}}") runs;
+            }
+          );
+        }))
     data.${name}.units;
   in {
     inherit units;
@@ -234,7 +220,7 @@
         reports = release.reports package releaseRoots;
         passAsFile = ["units" "sources" "reports"];
       } ''
-        ${lib.getExe builder} --check-dependencies "$reportsPath"
+        ${builder} --check-dependencies "$reportsPath"
         mkdir "$out"
         while read -r unit; do
           jq -r '. as $unit | .files[] |
@@ -267,7 +253,7 @@
         reports = test.reports package testRoots;
         passAsFile = ["units" "doctests" "reports"];
       } ''
-        ${lib.getExe builder} --check-dependencies "$reportsPath"
+        ${builder} --check-dependencies "$reportsPath"
         mkdir -p "$out/tests"
         ln -s ${sources.${package}.dir} "$out/src"
         cp "$doctestsPath" "$out/doctests"

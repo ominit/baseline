@@ -4,6 +4,7 @@
   runCommand,
   root,
   manifest,
+  localPaths,
 }: let
   memberPaths = manifest.workspace.members;
   # Stubs use none of their dependencies and their code would trip the workspace lints. Lints only
@@ -64,6 +65,7 @@
         (root + "/Cargo.lock")
       ]
       ++ map (path: root + "/${path}/Cargo.toml") memberPaths
+      ++ map (path: root + "/${path}") (lib.subtractLists memberPaths localPaths)
     );
   };
 
@@ -78,6 +80,7 @@
     }
   '';
 in {
+  inherit manifests;
   source = runCommand "cargo-dependencies-source" {} ''
     cp -r ${manifests} "$out"
     chmod -R u+w "$out"

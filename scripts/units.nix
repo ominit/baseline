@@ -37,6 +37,7 @@
 in
   unitLogs
   // {
+    usesLock = !(outputs.debug.baseline.rust.dynamicDerivations.enable or false);
     drvs = {
       release = paths unitLogs.release.byKey;
       test = paths unitLogs.test.byKey;

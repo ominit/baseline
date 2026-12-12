@@ -4,6 +4,12 @@ export def paths [dir: path]: nothing -> record {
     nix eval --json --impure --file $file --argstr project $"path:($dir)" drvs | from json
 }
 
+export def generated [dir: path]: nothing -> record {
+    let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph release.plan
+        | from json | each { $in.outputs.out }
+    {paths: (open --raw $outputs.0 | from json | reject logs) graph: (open --raw $outputs.1 | from json) plan: $outputs.1}
+}
+
 # Builds a project's workspace with cargo and with baseline's builder under a
 # baseline flake, then compares the commands the two run with baseline-compare.
 export def compare [project: string, compare: path]: nothing -> record<ok: bool, report: string> {

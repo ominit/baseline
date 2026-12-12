@@ -5,28 +5,44 @@
   locked,
   stale,
 }: let
-  checkout = source: let
-    withoutFragment = builtins.head (lib.splitString "#" (lib.removePrefix "git+" source));
-    parts = lib.splitString "?" withoutFragment;
-    revParameter = lib.findFirst (lib.hasPrefix "rev=") null (lib.splitString "&" (lib.concatStringsSep "?" (builtins.tail parts)));
+  location = source: let
+    parts = lib.splitString "#" (lib.removePrefix "git+" source);
+  in {
+    url = builtins.head (lib.splitString "?" (builtins.head parts));
+    rev = lib.last parts;
+  };
+  pinned = source: let
+    tree = builtins.fetchGit (location source
+      // {
+        allRefs = true;
+        submodules = true;
+      });
   in
-    pkgs.fetchgit {
-      url = builtins.head parts;
-      rev =
-        if revParameter == null
-        then lib.last (lib.splitString "#" source)
-        else lib.removePrefix "rev=" revParameter;
-      sha256 = data.git.${source} or (stale "no hash for ${source}");
+    builtins.convertHash {
+      hash = tree.narHash;
+      toHashFormat = "nix32";
     };
-  checkouts = lib.mapAttrs (source: _: checkout source) data.git;
+  hashes =
+    if data == null
+    then lib.genAttrs (map (p: p.source) packages) pinned
+    else data.git;
+  checkout = source:
+    pkgs.fetchgit (location source
+      // {
+        sha256 = hashes.${source} or (stale "no hash for ${source}");
+      });
+  checkouts = lib.mapAttrs (source: _: checkout source) hashes;
   packages = builtins.filter (package: lib.hasPrefix "git+" (package.source or "")) locked;
 in {
   inherit checkouts;
-  outputHashes = lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (data.git.${package.source} or (stale "no hash for ${package.source}"))) packages);
+  outputHashes = lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (hashes.${package.source} or (stale "no hash for ${package.source}"))) packages);
   crates = lib.concatMap (package: let
-    dir = data.dirs."${package.source}#${package.name}@${package.version}" or data.dirs."${package.name}@${package.version}" or null;
+    dir =
+      if data == null
+      then null
+      else data.dirs."${package.source}#${package.name}@${package.version}" or data.dirs."${package.name}@${package.version}" or null;
   in
-    lib.optional (dir != null) {
+    lib.optional (data == null || dir != null) {
       inherit (package) name version source;
       inherit dir;
       checkout = checkouts.${package.source} or (stale "no hash for ${package.source}");

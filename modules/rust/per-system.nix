@@ -6,9 +6,9 @@
   config,
   lib,
   pkgs,
-  system,
   ...
 }: let
+  dynamic = cfg.dynamicDerivations.enable;
   settings = config.baseline.rust;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
@@ -20,6 +20,7 @@
 
   manifest = lib.importTOML (root + "/Cargo.toml");
   memberPaths = manifest.workspace.members;
+  localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
   src = lib.fileset.toSource {
     inherit root;
@@ -29,14 +30,17 @@
         (root + "/Cargo.toml")
         (lib.fileset.maybeMissing (root + "/.cargo"))
         (lib.fileset.maybeMissing (root + "/.config"))
-        (lib.fileset.maybeMissing (root + "/baseline.lock"))
         (lib.fileset.maybeMissing (root + "/clippy.toml"))
       ]
-      ++ map (path: root + "/${path}") memberPaths
+      ++ lib.optional (!dynamic) (lib.fileset.maybeMissing (root + "/baseline.lock"))
+      ++ map (path: root + "/${path}") localPaths
     );
   };
 
-  data = lib.importJSON (root + "/baseline.lock");
+  data =
+    if dynamic
+    then null
+    else lib.importJSON (root + "/baseline.lock");
   locked = (lib.importTOML (root + "/Cargo.lock")).package;
   stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
   git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
@@ -51,6 +55,15 @@
     sed "s|^directory = .*|directory = \"${vendored}\"|" ${vendored}/.cargo/config.toml > "$out/config.toml"
     cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.mapAttrs (_: toString) git.checkouts))} "$out/git.json"
   '';
+
+  cargoArtifacts = import ./lib/cargo-artifacts.nix {
+    inherit lib manifest root localPaths;
+    inherit (pkgs) formats runCommand;
+  };
+  plan = import ./lib/plan.nix {
+    inherit lib pkgs root src localPaths rustToolchain lockSources planner;
+    inherit (cargoArtifacts) manifests;
+  };
 
   inputsOf = name: let
     crate = settings.crates.${name} or {};
@@ -68,50 +81,94 @@
   };
 
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib rustToolchain src stdenv;
+    inherit lib rustToolchain src stdenv cargoArtifacts;
     native = allInputs;
-    cargoArtifacts = import ./lib/cargo-artifacts.nix {
-      inherit lib manifest root;
-      inherit (pkgs) formats runCommand;
-    };
     cargoDeps = import ./lib/cargo-vendor.nix {
       inherit lib pkgs vendored;
       gitCrates = git.crates;
+      planFile =
+        if dynamic
+        then plan
+        else null;
       lockFile = root + "/Cargo.lock";
     };
   };
   runTests = import ./lib/run-tests.nix {inherit lib pkgs;};
   vmTest = import ./lib/vm-test.nix {inherit pkgs runTests;};
 
-  builder = import ./lib/bootstrap.nix {
+  bootstrap = import ./lib/bootstrap.nix {
     inherit lib pkgs;
     root = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
   };
+  builder = bootstrap "baseline-build";
+  planner = bootstrap "baseline-lock";
   baselineLock =
     pkgs.runCommand "baseline-lock" {
       nativeBuildInputs = [pkgs.makeBinaryWrapper];
       meta.mainProgram = "baseline-lock";
     } ''
-      makeBinaryWrapper ${inputs.self.packages.${system}.baseline-lock}/bin/baseline-lock "$out/bin/baseline-lock" \
+      makeBinaryWrapper ${lib.getExe planner} "$out/bin/baseline-lock" \
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
-  units = import ./lib/units.nix {
-    inherit lib pkgs stdenv root rustToolchain data locked git stale inputsOf;
-    inherit (settings) crates;
-    inherit builder;
+  template = inputs:
+    (stdenv.mkDerivation {
+      name = "baseline-unit";
+      dontUnpack = true;
+      dontConfigure = true;
+      dontInstall = true;
+      dontFixup = true;
+      strictDeps = true;
+      nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
+      inherit (inputs) buildInputs env;
+      passAsFile = ["unit"];
+      buildPhase = ''
+        runHook preBuild
+        ${lib.getExe builder} "$unitPath"
+        runHook postBuild
+      '';
+    }).drvAttrs;
+  unitInputs = {
+    templates = {
+      default = template settings;
+      crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
+    };
+    builder = lib.getExe builder;
+    patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
   };
+  units =
+    if dynamic
+    then
+      import ./lib/dynamic.nix {
+        inherit lib pkgs src root memberPaths plan unitInputs;
+        inherit (inputs) nixpkgs;
+        inherit (git) checkouts;
+      }
+    else
+      import ./lib/units.nix (unitInputs
+        // {
+          inherit lib pkgs root data locked git stale;
+        });
 
   cargoCommands = mkCargoCheck {
     name = "cargo-commands";
     command = ''
       export CARGO_TERM_COLOR=never
       mkdir -p "$out"
+      run_doctests() {
+        cargo test --workspace --doc -vv -- --list >> "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
+      }
       cargo build --release --workspace -vv > "$out/release.log" 2>&1 || (cat "$out/release.log"; exit 1)
       cargo test --workspace --no-run -vv > "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
-      ${lib.optionalString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.test.units)) ''
-        cargo test --workspace --doc -vv -- --list >> "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
-      ''}
+      ${
+        if dynamic
+        then ''
+          if ${lib.getExe pkgs.jq} -e '.test.units | keys | any(endswith(" doctest"))' ${plan} > /dev/null; then
+            run_doctests
+          fi
+        ''
+        else lib.optionalString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.test.units)) "run_doctests"
+      }
     '';
   };
 
@@ -173,18 +230,28 @@ in {
     };
   };
 
-  treefmt.settings.formatter.baseline-lock = {
-    command = lib.getExe baselineLock;
-    includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "flake.lock" "rust-toolchain" "rust-toolchain.toml"];
-  };
+  treefmt.settings =
+    if dynamic
+    then
+      {...}: {
+        options.formatter = lib.mkOption {
+          apply = formatters: removeAttrs formatters ["baseline-lock"];
+        };
+      }
+    else {
+      formatter.baseline-lock = {
+        command = lib.getExe baselineLock;
+        includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "flake.lock" "rust-toolchain" "rust-toolchain.toml"];
+      };
+    };
   treefmt.flakeCheck = false;
 
   checks =
     lib.mapAttrs' (name: binaries: lib.nameValuePair "test-${name}" (mkTestCheck name binaries)) testBinaries
     // {
-      treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs {
+      treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs (lib.optionalAttrs (!dynamic) {
         BASELINE_LOCK_SOURCES = lockSources;
-      };
+      });
 
       clippy = mkCargoCheck {
         name = "clippy";

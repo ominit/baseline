@@ -254,24 +254,24 @@ fn unit_packages<'a>(
         .collect()
 }
 
-fn build(
-    root: &Path,
-    locked: &[Locked],
-    metadata: &Value,
-    graphs: &[(&str, Value)],
-    previous_git: &Map<String, Value>,
-    sources: Option<&Sources>,
-) -> io::Result<Value> {
-    let mut git = Map::new();
-    for source in git_sources(locked) {
-        let hash = match previous_git.get(source).and_then(Value::as_str) {
-            Some(hash) => hash.to_owned(),
-            None => prefetch_git(source)?,
-        };
-        git.insert(source.to_owned(), Value::String(hash));
+pub fn plan(root: &Path, sources: Option<&Sources>) -> io::Result<Value> {
+    let host = host(root)?;
+    if host != HOST {
+        return Err(invalid(format!(
+            "baseline plans builds for {HOST}, which cannot be worked out on {host}"
+        )));
     }
-
-    let unit_packages = unit_packages(metadata, graphs)?;
+    let metadata = cargo_json(
+        root,
+        sources,
+        &["metadata", "--format-version", "1", "--all-features"],
+        &[],
+    )?;
+    let graphs = GRAPHS
+        .iter()
+        .map(|(name, args)| Ok((*name, unit_graph(root, sources, args)?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
     for (unit_package, package) in unit_packages.values() {
         let checkout = match (sources, package["source"].as_str()) {
@@ -291,13 +291,13 @@ fn build(
         .collect();
     let mut profiles = Map::new();
     let mut data = Map::new();
-    for (name, graph) in graphs {
+    for (name, graph) in &graphs {
         data.insert(
             (*name).to_owned(),
             units::graph(graph, &unit_packages, &mut profiles)?,
         );
     }
-    data.insert("git".to_owned(), git.into());
+
     data.insert("dirs".to_owned(), dirs.into());
     data.insert("profiles".to_owned(), profiles.into());
     Ok(data.into())
@@ -316,35 +316,23 @@ pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
         Err(error) => return Err(error),
     };
 
-    let host = host(&root)?;
-    if host != HOST {
-        return Err(invalid(format!(
-            "baseline.lock records the builds of {HOST}, which can't be worked out on {host}"
-        )));
-    }
-    let metadata = cargo_json(
-        &root,
-        sources,
-        &["metadata", "--format-version", "1", "--all-features"],
-        &[],
-    )?;
-    let graphs = GRAPHS
-        .iter()
-        .map(|(name, args)| Ok((*name, unit_graph(&root, sources, args)?)))
-        .collect::<io::Result<Vec<_>>>()?;
     let previous_git = existing
         .as_deref()
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|existing| existing["git"].as_object().cloned())
         .unwrap_or_default();
-    let text = render(&build(
-        &root,
-        &locked,
-        &metadata,
-        &graphs,
-        &previous_git,
-        sources,
-    )?);
+    let mut data = plan(&root, sources)?;
+    let mut git = Map::new();
+    for source in git_sources(&locked) {
+        let hash = match previous_git.get(source).and_then(Value::as_str) {
+            Some(hash) => hash.to_owned(),
+            None => prefetch_git(source)?,
+        };
+        git.insert(source.to_owned(), Value::String(hash));
+    }
+
+    data["git"] = git.into();
+    let text = render(&data);
     if existing.as_deref() == Some(text.as_str()) {
         return Ok(Outcome::Unchanged);
     }

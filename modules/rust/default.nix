@@ -14,6 +14,7 @@ in {
   options = {
     baseline.rust = {
       enable = lib.mkEnableOption "Rust workspace support";
+      dynamicDerivations.enable = lib.mkEnableOption "build-time Cargo planning with dynamic derivations";
 
       deny.settings = lib.mkOption {
         type = lib.types.attrsOf tomlValue;
