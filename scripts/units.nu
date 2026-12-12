@@ -2,8 +2,8 @@ const file = path self units.nix
 
 # Builds a project's workspace with cargo and with baseline's builder under a
 # baseline flake, then compares the commands the two run with baseline-compare.
-export def compare [project: string, baseline: string, compare: path]: nothing -> record<ok: bool, report: string> {
-    let build = nix build --no-link --json --impure --file $file --argstr project $project --argstr baseline $baseline cargo release test | complete
+export def compare [project: string, compare: path]: nothing -> record<ok: bool, report: string> {
+    let build = nix build --no-link --json --impure --file $file --argstr project $project cargo release test | complete
     if $build.exit_code != 0 {
         return {ok: false report: $build.stderr}
     }

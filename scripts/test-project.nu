@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
 use perf.nu
+use project.nu
 use units.nu
 
 def build [drvs: list<string>]: nothing -> table<drv: string, status: string> {
@@ -29,10 +30,8 @@ def status [results: table<drv: string, status: string>, drv: any, unbuilt: stri
     }
 }
 
-def test [project: string, system: string, before: any, after: string]: nothing -> int {
-    let sides = [$before $after] | enumerate | par-each {|side|
-        {index: $side.index drvs: (perf drv-paths $project $system $side.item)}
-    } | sort-by index | get drvs
+def test [flakes: list<string>, system: string]: nothing -> int {
+    let sides = $flakes | par-each --keep-order {|flake| perf drv-paths $flake $system }
     let changes = $sides.0 | rename name before | join --outer ($sides.1 | rename name after) name
     | where {|row| $row.before != $row.after }
     | sort-by name
@@ -78,7 +77,8 @@ def main [
         | each { open $in }
         | flatten
     } else { $projects }
-    let after = $after | default $"git+file://($root)"
+    let after = project snapshot ($after | default $root)
+    let before = if $before != null { project snapshot $before }
     let system = nix eval --raw --impure --expr builtins.currentSystem
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-compare
     let compare = $root | path join target release baseline-compare
@@ -86,14 +86,22 @@ def main [
     let broken = $projects | each {|project|
         let project = if ($project | path exists) { $project | path expand } else { $project }
         print $"(ansi attr_bold)($project)(ansi reset)"
-        let broken = test $project $system $before $after
-        let units = units compare $project $after $compare
-        print $units.report
-        if $perf {
-            let measured = perf measure $project $system $before $after $runs --builds=$builds
-            print (perf compare $measured.0 $measured.1)
+        let source = project snapshot $project
+        let tmp = mktemp -d
+        try {
+            let old = if $before == null { $source } else { project prepare $source $before ($tmp | path join before) }
+            let new = project prepare $source $after ($tmp | path join after)
+            let broken = test [$old $new] $system
+            let units = units compare $new $compare
+            print $units.report
+            if $perf {
+                let measured = perf measure [$old $new] $system $runs --builds=$builds
+                print (perf compare $measured.0 $measured.1)
+            }
+            $broken + (if $units.ok { 0 } else { 1 })
+        } finally {
+            rm -rf $tmp
         }
-        $broken + (if $units.ok { 0 } else { 1 })
     } | math sum
     if $broken > 0 { exit 1 }
 }

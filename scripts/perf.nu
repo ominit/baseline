@@ -1,7 +1,6 @@
-export def drv-paths [flake: string, system: string, baseline: any]: nothing -> table<name: string, drv: string> {
-    let overrides = if $baseline == null { [] } else { [--override-input baseline $baseline] }
+export def drv-paths [flake: string, system: string]: nothing -> table<name: string, drv: string> {
     [packages checks] | each {|output|
-        let result = nix eval --json --no-write-lock-file --option eval-cache false ...$overrides $"($flake)#($output).($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+        let result = nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#($output).($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
         if $result.exit_code != 0 {
             error make {msg: $"evaluating ($output) of ($flake) failed:\n($result.stderr)"}
         }
@@ -91,11 +90,10 @@ def critical-path [graph: table<drv: string, inputs: list<string>>, times: recor
     $finish | values | append 0sec | math max
 }
 
-def eval-stats [flake: string, system: string, baseline: any]: nothing -> record {
-    let overrides = if $baseline == null { [] } else { [--override-input baseline $baseline] }
+def eval-stats [flake: string, system: string]: nothing -> record {
     let file = mktemp --tmpdir
     let result = with-env {NIX_SHOW_STATS: "1" NIX_SHOW_STATS_PATH: $file} {
-        nix eval --json --no-write-lock-file --option eval-cache false ...$overrides $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+        nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
     }
     let stats = open --raw $file | from json
     rm $file
@@ -116,10 +114,9 @@ def eval-stats [flake: string, system: string, baseline: any]: nothing -> record
 # --builds it also rebuilds the derivations that differ between the two
 # baselines and that cache.nixos.org doesn't have, and reports their summed
 # build time and the longest chain of them.
-export def measure [flake: string, system: string, before: any, after: any, runs: int, --builds]: nothing -> table {
-    let baselines = [$before $after]
+export def measure [flakes: list<string>, system: string, runs: int, --builds]: nothing -> table {
     let graphs = if $builds {
-        let closures = $baselines | each {|baseline| closure (drv-paths $flake $system $baseline | get drv) }
+        let closures = $flakes | each {|flake| closure (drv-paths $flake $system | get drv) }
         [0 1] | each {|index| project-built (matching ($closures | get $index) drv ($closures | get (1 - $index) | get drv) --invert) }
     } else {
         [[] []]
@@ -127,7 +124,7 @@ export def measure [flake: string, system: string, before: any, after: any, runs
     let samples = 1..$runs | each {
         [0 1] | each {|index|
             let graph = $graphs | get $index
-            let sample = eval-stats $flake $system ($baselines | get $index) | insert index $index
+            let sample = eval-stats ($flakes | get $index) $system | insert index $index
             if $builds {
                 let times = build-times ($graph | get --optional drv | default [])
                 $sample | insert build ($times | values | append 0sec | math sum) | insert "critical path" (critical-path $graph $times)

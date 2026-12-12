@@ -1,29 +1,21 @@
 {
   project,
-  baseline,
   system ? builtins.currentSystem,
 }: let
-  new = builtins.getFlake baseline;
   locked = builtins.getFlake project;
-  inherit (new.inputs.nixpkgs) lib;
-  lockFile = locked.outPath + "/flake.lock";
-  lock = lib.importJSON lockFile;
-  follows =
-    lib.filterAttrs (_: ref: builtins.isList ref && builtins.head ref == "baseline")
-    (lib.optionalAttrs (builtins.pathExists lockFile) lock.nodes.${lock.root}.inputs);
+  inherit (locked.inputs) baseline;
   inputs =
     locked.inputs
-    // lib.mapAttrs (_: ref: lib.foldl' (flake: name: flake.inputs.${name}) new (builtins.tail ref)) follows
     // {
       inherit self;
       baseline =
-        new
+        baseline
         // {
           lib =
-            new.lib
+            baseline.lib
             // {
               mkFlake = args: module:
-                new.lib.mkFlake args {
+                baseline.lib.mkFlake args {
                   imports = [module];
                   debug = true;
                 };
