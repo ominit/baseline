@@ -43,7 +43,22 @@ def edited-paths [member: string] {
     $paths
 }
 
+def formatter [] {
+    let expected = open --raw baseline.lock
+    let flake = open --raw flake.lock
+    nix fmt -- --formatters baseline-lock --quiet
+    rm baseline.lock
+    nix fmt -- --formatters baseline-lock --quiet
+    assert (not ("baseline.lock" | path exists)) "treefmt cache was not warm"
+    "\n" | save -a flake.lock
+    nix fmt -- --formatters baseline-lock --quiet
+    assert ((open --raw baseline.lock) == $expected) "flake.lock did not refresh baseline.lock"
+    $flake | save -f flake.lock
+    print 'cached formatter passed'
+}
+
 def test [baseline: path, tmp: path] {
+    formatter
     let original = units paths $env.PWD
     let graph = open --raw baseline.lock | from json
     let leaf = affected $graph.release crate-0009
