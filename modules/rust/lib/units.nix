@@ -124,13 +124,16 @@
 
   sources = lib.genAttrs (lib.unique (map packageOf (lib.concatMap (graph: builtins.attrNames data.${graph}.units) ["release" "test"]))) source;
 
+  closure = name: roots:
+    map (item: item.key) (builtins.genericClosure {
+      startSet = map (key: {inherit key;}) roots;
+      operator = item: map (key: {inherit key;}) (data.${name}.units.${item.key}.deps or []);
+    });
+
   graph = name: let
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
     doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
-    runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (map (item: item.key) (builtins.genericClosure {
-      startSet = map (key: {inherit key;}) doctests;
-      operator = item: map (key: {inherit key;}) (data.${name}.units.${item.key}.deps or []);
-    }));
+    runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
     units = lib.mapAttrs (key: entry: let
       package = packageOf key;
       inputs = inputsOf (nameOf package);
@@ -168,6 +171,7 @@
     inherit units;
     log =
       pkgs.runCommand "baseline-${name}.log" {
+        passthru.byKey = units;
         units = lib.concatLines (map toString (builtins.attrValues units));
         passAsFile = ["units"];
       } ''
@@ -193,14 +197,16 @@
 
   member = package: let
     name = nameOf package;
+    releaseRoots = rootsOf "release" package;
+    releaseSources = map (key: sources.${packageOf key}.store) (closure "release" releaseRoots);
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
   in {
     build =
       pkgs.runCommand "${name}-${versionOf package}" {
         version = versionOf package;
         nativeBuildInputs = [pkgs.jq pkgs.perl];
-        units = unitList release (rootsOf "release" package);
-        sources = lib.concatLines (lib.unique (map (source: source.store) (builtins.attrValues sources)));
+        units = unitList release releaseRoots;
+        sources = lib.concatLines (lib.unique releaseSources);
         passAsFile = ["units" "sources"];
       } ''
         mkdir "$out"

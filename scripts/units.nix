@@ -31,5 +31,15 @@
       inherit (locked) sourceInfo;
       _type = "flake";
     };
+  config = outputs.allSystems.${system};
+  inherit (config.baseline) unitLogs;
+  paths = builtins.mapAttrs (_: drv: drv.drvPath);
 in
-  outputs.allSystems.${system}.baseline.unitLogs
+  unitLogs
+  // {
+    drvs = {
+      release = paths unitLogs.release.byKey;
+      test = paths unitLogs.test.byKey;
+      packages = paths config.packages;
+    };
+  }

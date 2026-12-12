@@ -1,5 +1,9 @@
 const file = path self units.nix
 
+export def paths [dir: path]: nothing -> record {
+    nix eval --json --impure --file $file --argstr project $"path:($dir)" drvs | from json
+}
+
 # Builds a project's workspace with cargo and with baseline's builder under a
 # baseline flake, then compares the commands the two run with baseline-compare.
 export def compare [project: string, compare: path]: nothing -> record<ok: bool, report: string> {
