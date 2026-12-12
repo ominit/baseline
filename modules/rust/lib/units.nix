@@ -124,11 +124,13 @@
 
   sources = lib.genAttrs (lib.unique (map packageOf (lib.concatMap (graph: builtins.attrNames data.${graph}.units) ["release" "test"]))) source;
 
-  closure = name: roots:
+  reachable = deps: roots:
     map (item: item.key) (builtins.genericClosure {
       startSet = map (key: {inherit key;}) roots;
-      operator = item: map (key: {inherit key;}) (data.${name}.units.${item.key}.deps or []);
+      operator = item: map (key: {inherit key;}) (deps item.key);
     });
+  dependencies = name: key: data.${name}.units.${key}.deps or [];
+  closure = name: reachable (dependencies name);
 
   graph = name: let
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
@@ -169,6 +171,27 @@
     data.${name}.units;
   in {
     inherit units;
+    reports = package: roots: let
+      deps = dependencies name;
+      own = key: packageOf key == package;
+      targets = reachable (key: builtins.filter own (deps key)) roots;
+      matching = pattern: builtins.filter (key: builtins.match pattern (lib.removePrefix "${package} " key) != null);
+      normal = matching "(lib( host)?|bin:.*)" targets;
+      expected = matching "(lib( host| doctest)?|bin:.*)" roots;
+      missingLib = matching "lib( test| doctest)?" roots != [] && matching "lib( host)?" normal == [];
+      complete = !missingLib && builtins.length normal == builtins.length expected;
+      group = selected: let
+        direct = builtins.filter (key: !own key) (lib.unique (lib.concatMap deps selected));
+      in {
+        units = map (key: toString units.${key}) selected;
+        transitive = lib.intersectLists direct (closure name (lib.unique (lib.concatMap deps direct)));
+      };
+    in
+      builtins.toJSON {
+        inherit (sources.${package}) dir;
+        dependencies = group (lib.optionals complete normal);
+        build-dependencies = group (matching "build-script( host)?" targets);
+      };
     log =
       pkgs.runCommand "baseline-${name}.log" {
         passthru.byKey = units;
@@ -198,6 +221,7 @@
   member = package: let
     name = nameOf package;
     releaseRoots = rootsOf "release" package;
+    testRoots = rootsOf "test" package;
     releaseSources = map (key: sources.${packageOf key}.store) (closure "release" releaseRoots);
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
   in {
@@ -207,8 +231,10 @@
         nativeBuildInputs = [pkgs.jq pkgs.perl];
         units = unitList release releaseRoots;
         sources = lib.concatLines (lib.unique releaseSources);
-        passAsFile = ["units" "sources"];
+        reports = release.reports package releaseRoots;
+        passAsFile = ["units" "sources" "reports"];
       } ''
+        ${lib.getExe builder} --check-dependencies "$reportsPath"
         mkdir "$out"
         while read -r unit; do
           jq -r '. as $unit | .files[] |
@@ -236,10 +262,12 @@
     testBinaries =
       pkgs.runCommand "${name}-tests-${versionOf package}" {
         nativeBuildInputs = [pkgs.jq];
-        units = unitList test (builtins.filter (lib.hasSuffix " test") (rootsOf "test" package));
-        doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") (rootsOf "test" package));
-        passAsFile = ["units" "doctests"];
+        units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
+        doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
+        reports = test.reports package testRoots;
+        passAsFile = ["units" "doctests" "reports"];
       } ''
+        ${lib.getExe builder} --check-dependencies "$reportsPath"
         mkdir -p "$out/tests"
         ln -s ${sources.${package}.dir} "$out/src"
         cp "$doctestsPath" "$out/doctests"

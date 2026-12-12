@@ -43,6 +43,7 @@ fn packages_inherit_from_their_workspace() {
     let manifest = Manifest::read(&root.join("crates/app")).expect("a manifest");
     assert_eq!(manifest.version.to_string(), "1.2.3-beta.1");
     assert_eq!(manifest.edition, "2024");
+    assert_eq!(manifest.unused_level, "deny");
     let env = |name: &str| {
         manifest
             .metadata_env
@@ -170,4 +171,40 @@ fn declared_binaries_are_listed_also_when_their_features_are_off() {
     );
     let manifest = Manifest::read(dir.path()).expect("a manifest");
     assert_eq!(manifest.declared_bins(), ["tool"]);
+}
+
+#[test]
+fn the_unused_lint_uses_manifest_names_and_separates_build_and_dev_dependencies() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    write(
+        &dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "app"
+[target.'cfg(unix)'.dependencies]
+short-name = { package = "original", version = "1" }
+[build-dependencies]
+builder = "1"
+[dev-dependencies]
+helper = "1"
+[lints.cargo]
+style = { level = "allow", priority = -1 }
+unused_dependencies = { level = "warn" }
+"#,
+    );
+    let manifest = Manifest::read(dir.path()).expect("manifest");
+    assert_eq!(manifest.unused_level, "warn");
+    assert_eq!(
+        manifest
+            .dependency_name(false, "original", "short_name")
+            .as_deref(),
+        Some("short-name")
+    );
+    assert_eq!(
+        manifest
+            .dependency_name(true, "builder", "custom_lib")
+            .as_deref(),
+        Some("builder")
+    );
+    assert_eq!(manifest.dependency_name(false, "builder", "builder"), None);
+    assert_eq!(manifest.dependency_name(false, "helper", "helper"), None);
 }

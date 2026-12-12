@@ -16,15 +16,18 @@ pub struct Dep {
     pub info: Value,
 }
 
+pub fn read(out: &Path) -> io::Result<Value> {
+    let path = out.join(INFO);
+    let text = fs::read_to_string(&path)
+        .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
+    serde_json::from_str(&text).map_err(|error| invalid(format!("{}: {error}", path.display())))
+}
+
 impl Dep {
     pub fn read(deps: &[(String, PathBuf)]) -> io::Result<Vec<Self>> {
         deps.iter()
             .map(|(key, out)| {
-                let path = out.join(INFO);
-                let text = fs::read_to_string(&path)
-                    .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-                let info = serde_json::from_str(&text)
-                    .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
+                let info = read(out)?;
                 Ok(Dep {
                     key: key.clone(),
                     out: out.clone(),

@@ -2,9 +2,11 @@
 mod tests;
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
 
 use crate::invalid;
 
@@ -70,11 +72,29 @@ impl Process {
             .collect()
     }
 
-    pub fn output(&self, stdout: Stdio) -> io::Result<Output> {
-        let output = Command::new(&self.program)
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
             .args(&self.args)
             .envs(&self.env)
-            .current_dir(&self.cwd)
+            .current_dir(&self.cwd);
+        command
+    }
+
+    pub fn compile(&self) -> io::Result<Vec<String>> {
+        let mut child = self.command().stderr(Stdio::piped()).spawn()?;
+        let stderr = child.stderr.take().expect("piped stderr");
+        let unused = diagnostics(BufReader::new(stderr), io::stderr().lock());
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(invalid(format!("{} failed: {status}", self.program)));
+        }
+        unused
+    }
+
+    pub fn output(&self, stdout: Stdio) -> io::Result<Output> {
+        let output = self
+            .command()
             .stdout(stdout)
             .stderr(Stdio::inherit())
             .output()
@@ -87,4 +107,29 @@ impl Process {
         }
         Ok(output)
     }
+}
+
+fn diagnostics(input: impl BufRead, mut output: impl Write) -> io::Result<Vec<String>> {
+    let mut unused = Vec::new();
+    for line in input.split(b'\n') {
+        let line = line?;
+        if let Ok(message) = serde_json::from_slice::<Value>(&line) {
+            match message["$message_type"].as_str() {
+                Some("unused_extern") => {
+                    unused = serde_json::from_value(message["unused_extern_names"].clone())?;
+                    continue;
+                }
+                Some("diagnostic") => {
+                    if let Some(text) = message["rendered"].as_str() {
+                        output.write_all(text.as_bytes())?;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        output.write_all(&line)?;
+        output.write_all(b"\n")?;
+    }
+    Ok(unused)
 }

@@ -199,13 +199,42 @@ fn search_paths(compiled: &[&Dep]) -> Vec<String> {
     )
 }
 
+fn extern_name<'a>(unit: &'a Unit, dep: &'a Dep) -> &'a str {
+    unit.entry["externs"][&dep.key]
+        .as_str()
+        .or_else(|| dep.info["crateName"].as_str())
+        .unwrap_or_default()
+}
+
+fn unused_dependencies(
+    unit: &Unit,
+    target: &Target,
+    compiled: &[&Dep],
+    unused: &[String],
+) -> BTreeMap<String, String> {
+    if !unit.primary || unused.is_empty() {
+        return BTreeMap::new();
+    }
+    compiled
+        .iter()
+        .filter_map(|dep| {
+            let name = extern_name(unit, dep);
+            if dep.package() == unit.package || !unused.iter().any(|ext| ext == name) {
+                return None;
+            }
+            let package = dep.info["packageName"].as_str()?;
+            let alias =
+                unit.manifest
+                    .dependency_name(target.kind == Kind::BuildScript, package, name)?;
+            Some((alias, dep.key.clone()))
+        })
+        .collect()
+}
+
 fn extern_args(unit: &Unit, target: &Target, compiled: &[&Dep]) -> Vec<String> {
     let mut args = Vec::new();
     for dep in compiled {
-        let name = unit.entry["externs"][&dep.key]
-            .as_str()
-            .or_else(|| dep.info["crateName"].as_str())
-            .unwrap_or_default();
+        let name = extern_name(unit, dep);
         for file in dep.strings("linkable") {
             args.extend(["--extern".to_owned(), format!("{name}={file}")]);
         }
@@ -340,7 +369,8 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     rustc
         .args(["--crate-name", &crate_name])
         .arg(format!("--edition={}", target.edition))
-        .arg(input.to_string_lossy());
+        .arg(input.to_string_lossy())
+        .args(["--error-format=json", "--json=unused-externs-silent"]);
     if !test {
         for kind in &target.crate_types {
             rustc.args(["--crate-type", kind]);
@@ -481,7 +511,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     let line = rustc.line();
     eprintln!("{line}");
     fs::create_dir_all(out)?;
-    rustc.output(Stdio::inherit())?;
+    let unused = rustc.compile()?;
 
     let files = files(&target, test, out, &hash);
     let path = |kinds: &[&str]| -> Vec<String> {
@@ -510,6 +540,8 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
     };
     let info = json!({
         "package": unit.package,
+        "packageName": unit.manifest.name,
+        "unused": unused_dependencies(unit, &target, &compiled, &unused),
         "kind": target.kind.name(),
         "name": target.name,
         "crateName": crate_name,

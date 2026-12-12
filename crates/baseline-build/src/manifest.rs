@@ -90,6 +90,7 @@ pub struct Manifest {
     pub features: BTreeSet<String>,
     /// The rustc flags of the package's `[lints]`.
     pub lint_flags: Vec<String>,
+    pub unused_level: String,
     table: Table,
 }
 
@@ -219,6 +220,7 @@ impl Manifest {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             has_lib,
+            unused_level: unused_level(lints.as_ref(), string("rust-version")?.as_deref()),
             metadata_env,
             features: features(&table),
             lint_flags: lints
@@ -230,6 +232,24 @@ impl Manifest {
             version,
             table,
         })
+    }
+
+    pub fn dependency_name(&self, build: bool, package: &str, external: &str) -> Option<String> {
+        let names = if build {
+            &DEPENDENCY_TABLES[1..]
+        } else {
+            &DEPENDENCY_TABLES[..1]
+        };
+        dependency_tables(&self.table)
+            .flat_map(|table| {
+                names
+                    .iter()
+                    .filter_map(move |name| table.get(*name)?.as_table())
+            })
+            .flat_map(|deps| deps.keys())
+            .filter(|name| *name == package || name.replace('-', "_") == external)
+            .max_by_key(|name| name.replace('-', "_") == external)
+            .cloned()
     }
 
     /// Whether the target of `kind` named `name` is built with the test harness.
@@ -264,6 +284,40 @@ impl Manifest {
     }
 }
 
+fn unused_level(lints: Option<&Value>, rust_version: Option<&str>) -> String {
+    if let Some(version) = rust_version
+        && let Some(minor) = version.strip_prefix("1.").and_then(|v| v.split('.').next())
+        && minor.parse::<u64>().is_ok_and(|minor| minor < 79)
+    {
+        return "allow".to_owned();
+    }
+    ["unused_dependencies", "style", "default"]
+        .into_iter()
+        .filter_map(|name| {
+            let setting = lints?.get("cargo")?.get(name)?;
+            let level = setting
+                .as_str()
+                .or_else(|| setting.get("level")?.as_str())?;
+            let priority = setting
+                .get("priority")
+                .and_then(Value::as_integer)
+                .unwrap_or(0);
+            Some((level == "forbid", priority, level))
+        })
+        .max_by_key(|(forbid, priority, _)| (*forbid, *priority))
+        .map_or("warn", |(_, _, level)| level)
+        .to_owned()
+}
+
+fn dependency_tables(table: &Table) -> impl Iterator<Item = &Table> {
+    let targets = table
+        .get("target")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values());
+    std::iter::once(table).chain(targets.filter_map(Value::as_table))
+}
+
 /// The features of a package: those it names, and one for each optional dependency that no
 /// feature enables with `dep:`.
 fn features(table: &Table) -> BTreeSet<String> {
@@ -279,12 +333,7 @@ fn features(table: &Table) -> BTreeSet<String> {
         .flat_map(|(_, enables)| enables.as_array().into_iter().flatten())
         .filter_map(|enable| enable.as_str()?.strip_prefix("dep:"))
         .collect();
-    let targets = table
-        .get("target")
-        .and_then(Value::as_table)
-        .into_iter()
-        .flat_map(|targets| targets.values());
-    for tables in std::iter::once(table as &Table).chain(targets.filter_map(Value::as_table)) {
+    for tables in dependency_tables(table) {
         for dependencies in DEPENDENCY_TABLES
             .iter()
             .filter_map(|name| tables.get(*name).and_then(Value::as_table))
