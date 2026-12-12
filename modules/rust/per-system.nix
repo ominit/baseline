@@ -6,6 +6,7 @@
   config,
   lib,
   pkgs,
+  system,
   ...
 }: let
   settings = config.baseline.rust;
@@ -84,48 +85,47 @@
 
   baselineRoot = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
   baselineMembers = (lib.importTOML (baselineRoot + "/Cargo.toml")).workspace.members;
-  baselineTool = pname:
-    pkgs.rustPlatform.buildRustPackage {
-      inherit pname;
-      version = "0.1.0";
-      src = lib.fileset.toSource {
-        root = baselineRoot;
-        fileset = lib.fileset.unions (
-          [
-            (baselineRoot + "/Cargo.lock")
-            (baselineRoot + "/Cargo.toml")
-            (baselineRoot + "/crates/${pname}")
-          ]
-          ++ map (member: baselineRoot + "/${member}/Cargo.toml") baselineMembers
-        );
-      };
-      # Cargo loads every member of the workspace, so the others get an empty target.
-      postPatch = ''
-        for member in ${lib.escapeShellArgs baselineMembers}; do
-          if [ ! -e "$member/src" ]; then
-            mkdir "$member/src"
-            touch "$member/src/main.rs"
-          fi
-        done
-      '';
-      cargoLock.lockFile = baselineRoot + "/Cargo.lock";
-      cargoBuildFlags = ["--package" pname];
-      doCheck = false;
-      meta.mainProgram = pname;
+  builder = pkgs.rustPlatform.buildRustPackage rec {
+    pname = "baseline-build";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = baselineRoot;
+      fileset = lib.fileset.unions (
+        [
+          (baselineRoot + "/Cargo.lock")
+          (baselineRoot + "/Cargo.toml")
+          (baselineRoot + "/crates/${pname}")
+        ]
+        ++ map (member: baselineRoot + "/${member}/Cargo.toml") baselineMembers
+      );
     };
+    # Cargo loads every member of the workspace, so the others get an empty target.
+    postPatch = ''
+      for member in ${lib.escapeShellArgs baselineMembers}; do
+        if [ ! -e "$member/src" ]; then
+          mkdir "$member/src"
+          touch "$member/src/main.rs"
+        fi
+      done
+    '';
+    cargoLock.lockFile = baselineRoot + "/Cargo.lock";
+    cargoBuildFlags = ["--package" pname];
+    doCheck = false;
+    meta.mainProgram = pname;
+  };
   baselineLock =
     pkgs.runCommand "baseline-lock" {
       nativeBuildInputs = [pkgs.makeBinaryWrapper];
       meta.mainProgram = "baseline-lock";
     } ''
-      makeBinaryWrapper ${lib.getExe (baselineTool "baseline-lock")} "$out/bin/baseline-lock" \
+      makeBinaryWrapper ${inputs.self.packages.${system}.baseline-lock}/bin/baseline-lock "$out/bin/baseline-lock" \
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
   units = import ./lib/units.nix {
     inherit lib pkgs stdenv root rustToolchain data locked git stale inputsOf;
     inherit (settings) crates;
-    builder = baselineTool "baseline-build";
+    inherit builder;
   };
 
   cargoCommands = mkCargoCheck {

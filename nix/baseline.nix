@@ -9,6 +9,6 @@
   };
 
   perSystem = {baseline, ...}: {
-    packages.default = baseline.crates.baseline-gen;
+    packages = baseline.crates;
   };
 }
