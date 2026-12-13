@@ -140,7 +140,7 @@
     if dynamic
     then
       import ./lib/dynamic.nix {
-        inherit lib pkgs src root memberPaths plan unitInputs;
+        inherit lib pkgs root memberPaths localPaths plan unitInputs;
         inherit (inputs) nixpkgs;
         inherit (git) checkouts;
       }

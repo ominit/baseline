@@ -110,6 +110,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     "\npub const PROBE: usize = 1;\n" | save -a $file
     let edited = units generated $dir
     assert ($edited.plan == $changed.plan) 'editing Rust source invalidated the Cargo plan'
+    assert ($edited.dependencies == $changed.dependencies) 'editing Rust source invalidated the dependency graph'
     cache check 'dynamic leaf' $changed $edited crate-0009
     assert ($package != (dynamic-package)) 'dynamic build reused a changed package'
     mkdir crates/crate-0009/tests
@@ -118,7 +119,29 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     assert ('crate-0009 test:added test' in $added.paths.test) 'Cargo did not discover the new integration test'
 }
 
-def test [baseline: path, tmp: path] {
+def dynamic-registry [dir: path] {
+    let expected = cache snapshot
+    let copy = $dir | path join registry
+    ^cp -r $env.PWD $copy
+    cd $copy
+    rm baseline.lock
+    project enable-dynamic
+    let start = units generated $copy
+    assert ($start.paths == $expected.paths) 'dynamic registry units differ from locked units'
+    let dependencies = open --raw $start.dependencies | from json
+    assert ('memchr@2.8.4 lib' in $dependencies.release) 'registry unit missing from cached dependencies'
+    assert ('helper lib' not-in $dependencies.test) 'path dependency cached without its source'
+    "\n" | save -a helper/src/lib.rs
+    let changed = units generated $copy
+    assert ($start.dependencies == $changed.dependencies) 'path dependency edit invalidated registry units'
+    cache check 'dynamic path dependency' $start $changed helper
+    "\n" | save -a crates/crate-0007/build.rs
+    let script = units generated $copy
+    assert ($changed.dependencies == $script.dependencies) 'build script edit invalidated registry units'
+    cache check 'dynamic build script' $changed $script crate-0007
+}
+
+def test [baseline: path, tmp: path, --dynamic] {
     formatter
     let original = cache snapshot
     let users = $original.graph.release.units | transpose key entry
@@ -163,6 +186,7 @@ helper = { path = "../../helper" }
     assert ($before.paths.test != $after.paths.test and $before.paths.release == $after.paths.release) "expected a test-only change"
     cache check 'test-only dependency' $before $after helper
     registry
+    if $dynamic { dynamic-registry $tmp }
 }
 
 def build [paths: record] {
@@ -204,7 +228,7 @@ def main [--perf, --runs: int = 3, --dynamic] {
             cd $dir
             if $dynamic { dynamic $baseline $bin $tmp (cache snapshot) }
             if $perf { benchmark $runs }
-            test $baseline $tmp
+            test $baseline $tmp --dynamic=$dynamic
         }
     } finally {
         rm -rf $tmp

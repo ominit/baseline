@@ -5,9 +5,14 @@ export def paths [dir: path]: nothing -> record {
 }
 
 export def generated [dir: path]: nothing -> record {
-    let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph release.plan
+    let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph release.plan release.dependencies
         | from json | each { $in.outputs.out }
-    {paths: (open --raw $outputs.0 | from json | reject logs) graph: (open --raw $outputs.1 | from json) plan: $outputs.1}
+    {
+        paths: (open --raw $outputs.0 | from json | reject logs)
+        graph: (open --raw $outputs.1 | from json)
+        plan: $outputs.1
+        dependencies: $outputs.2
+    }
 }
 
 # Builds a project's workspace with cargo and with baseline's builder under a

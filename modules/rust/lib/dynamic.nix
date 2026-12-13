@@ -2,7 +2,7 @@
   lib,
   pkgs,
   nixpkgs,
-  src,
+  localPaths,
   root,
   memberPaths,
   checkouts,
@@ -24,22 +24,38 @@
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
     checkouts = lib.mapAttrs (_: serialize) checkouts;
   };
-  graph =
-    pkgs.runCommand "baseline-graph" {
-      requiredSystemFeatures = ["recursive-nix"];
-      nativeBuildInputs = [pkgs.nix];
-      # The planner needs the .drv files, not their outputs. Restore each unit's output dependencies inside nix-instantiate.
-      parameters =
-        builtins.appendContext (builtins.unsafeDiscardStringContext parameters)
-        (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext parameters));
-      passAsFile = ["parameters"];
-      inherit src plan;
-      nixpkgsSrc = nixpkgs.outPath;
-      unitsFile = ./units.nix;
-    } ''
+  instantiate = name: inputs:
+    pkgs.runCommand name (inputs
+      // {
+        requiredSystemFeatures = ["recursive-nix"];
+        nativeBuildInputs = [pkgs.nix];
+        # The planner needs the .drv files, not their outputs. Restore each unit's output dependencies inside nix-instantiate.
+        parameters =
+          builtins.appendContext (builtins.unsafeDiscardStringContext parameters)
+          (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext parameters));
+        passAsFile = ["parameters"];
+        inherit plan;
+        nixpkgsSrc = nixpkgs.outPath;
+        unitsFile = ./units.nix;
+      }) ''
       export HOME=$TMPDIR
       nix-instantiate --option allow-import-from-derivation false --eval --strict --json --read-write-mode ${./instantiate.nix} > "$out"
     '';
+  source = paths:
+    lib.fileset.toSource {
+      inherit root;
+      fileset = lib.fileset.unions ([
+          (root + "/Cargo.lock")
+          (lib.fileset.maybeMissing (root + "/.cargo/config.toml"))
+          (lib.fileset.maybeMissing (root + "/.cargo/config"))
+        ]
+        ++ paths);
+    };
+  dependencies = instantiate "baseline-dependencies" {src = source [];};
+  graph = instantiate "baseline-graph" {
+    inherit dependencies;
+    src = source ([(root + "/Cargo.toml")] ++ map (path: root + "/${path}") localPaths);
+  };
   select = name: path: let
     drv =
       pkgs.runCommand "${name}.drv" {
@@ -53,7 +69,7 @@
       then builtins.outputOf drv.outPath "out"
       else throw "baseline: enable dynamic-derivations, ca-derivations and recursive-nix in Nix, or set baseline.rust.dynamicDerivations.enable = false and run nix fmt.";
   in
-    pkgs.runCommand name {passthru = {inherit graph plan;};} ''
+    pkgs.runCommand name {passthru = {inherit graph plan dependencies;};} ''
       ln -s ${output} "$out"
     '';
   member = path: let

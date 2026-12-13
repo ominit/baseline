@@ -18,14 +18,16 @@ export def relock [] {
     if (uses-lock) { write-lock }
 }
 
+export def enable-dynamic [] {
+    open --raw flake.nix | str replace 'baseline.rust.enable = true;' 'baseline.rust.enable = true;
+          baseline.rust.dynamicDerivations.enable = true;' | save -f flake.nix
+}
+
 export def generate [bin: path, baseline: string, dir: path, seed: int, crates: int, --dynamic] {
     let generator = $bin | path join baseline-gen
     ^$generator generate --seed $seed --crates $crates --baseline $"path:($baseline)" $dir
     cd $dir
-    if $dynamic {
-        open --raw flake.nix | str replace 'baseline.rust.enable = true;' 'baseline.rust.enable = true;
-          baseline.rust.dynamicDerivations.enable = true;' | save -f flake.nix
-    }
+    if $dynamic { enable-dynamic }
     nix flake lock $"path:($env.PWD)" --output-lock-file flake.lock
     relock
 }

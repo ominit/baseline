@@ -56,18 +56,19 @@
     })
     memberPaths;
 
-  manifests = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions (
-      [
-        (lib.fileset.maybeMissing (root + "/.cargo"))
-        (root + "/Cargo.toml")
-        (root + "/Cargo.lock")
-      ]
-      ++ map (path: root + "/${path}/Cargo.toml") memberPaths
-      ++ map (path: root + "/${path}") (lib.subtractLists memberPaths localPaths)
-    );
-  };
+  manifestSource = extra:
+    lib.fileset.toSource {
+      inherit root;
+      fileset = lib.fileset.unions (
+        [
+          (lib.fileset.maybeMissing (root + "/.cargo"))
+          (root + "/Cargo.toml")
+          (root + "/Cargo.lock")
+        ]
+        ++ map (path: root + "/${path}/Cargo.toml") memberPaths
+        ++ map (path: root + "/${path}${extra}") (lib.subtractLists memberPaths localPaths)
+      );
+    };
 
   writeStub = member: stub: let
     file = lib.escapeShellArg "${member.path}/${stub.file}";
@@ -80,9 +81,9 @@
     }
   '';
 in {
-  inherit manifests;
+  manifests = manifestSource "/Cargo.toml";
   source = runCommand "cargo-dependencies-source" {} ''
-    cp -r ${manifests} "$out"
+    cp -r ${manifestSource ""} "$out"
     chmod -R u+w "$out"
     cd "$out"
     cp ${stubManifest} Cargo.toml

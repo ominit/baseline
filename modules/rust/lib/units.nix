@@ -9,6 +9,7 @@
   git,
   stale,
   patches,
+  cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
 
@@ -26,6 +27,7 @@
       };
 
   packageOf = key: builtins.head (lib.splitString " " key);
+  externalPackage = package: lib.hasInfix "@" package && !lib.hasPrefix "path#" package;
   # The name in a package key: `name`, `name@version` or `source#name@version`.
   nameOf = package: builtins.elemAt (builtins.match "(.*#)?([^@#]*)(@.*)?" package) 1;
 
@@ -78,7 +80,7 @@
       else stale "no single locked package ${key}";
     dir = data.dirs.${key} or (stale "no directory for ${key}");
   in
-    if nameVersion == null || sourceId == "path"
+    if !externalPackage key
     then pathSource dir
     else if package.source == "registry+https://github.com/rust-lang/crates.io-index"
     then rec {
@@ -121,6 +123,7 @@
     };
 
   sources = lib.genAttrs (lib.unique (map packageOf (lib.concatMap (graph: builtins.attrNames data.${graph}.units) ["release" "test"]))) source;
+  stores = (lib.mapAttrs (_: value: value.store) sources) // cached.stores or {};
 
   reachable = deps: roots:
     map (item: item.key) (builtins.genericClosure {
@@ -134,7 +137,10 @@
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
     doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
     runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
-    units = lib.mapAttrs (key: entry: let
+    independent = lib.mapAttrs (key: entry:
+      externalPackage (packageOf key) && !lib.hasSuffix " doctest" key && lib.all (dep: independent.${dep}) (entry.deps or []))
+    data.${name}.units;
+    makeUnit = key: entry: let
       package = packageOf key;
       template = templates.crates.${nameOf package} or templates.default;
     in
@@ -153,10 +159,11 @@
               scripts = map (run: "${units.${run}}") runs;
             }
           );
-        }))
-    data.${name}.units;
+        });
+    units = (lib.mapAttrs makeUnit data.${name}.units) // cached.${name} or {};
   in {
     inherit units;
+    dependencies = lib.filterAttrs (key: _: independent.${key}) units;
     reports = package: roots: let
       deps = dependencies name;
       own = key: packageOf key == package;
@@ -208,7 +215,7 @@
     name = nameOf package;
     releaseRoots = rootsOf "release" package;
     testRoots = rootsOf "test" package;
-    releaseSources = map (key: sources.${packageOf key}.store) (closure "release" releaseRoots);
+    releaseSources = map (key: stores.${packageOf key}) (closure "release" releaseRoots);
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
   in {
     build =
@@ -267,5 +274,10 @@
   };
 in {
   inherit release test;
+  dependencies = {
+    release = release.dependencies;
+    test = test.dependencies;
+    stores = lib.filterAttrs (key: _: externalPackage key) stores;
+  };
   members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
 }
