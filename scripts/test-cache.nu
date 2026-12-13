@@ -100,14 +100,18 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     assert ($original.paths == $locked.paths) 'dynamic units differ from locked units'
     'invalid' | save baseline.lock
     let package = dynamic-package
+    let target = nix-store -q --outputs $locked.paths.packages.crate-0009 | str trim
+    assert ((readlink ($package | str trim) | str trim) == $target) "selected package differs from locked build"
     let manifest = 'crates/crate-0003/Cargo.toml'
     open --raw $manifest | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --offline --quiet }
     let changed = units generated $dir
     cache check 'dynamic dependency version' $original $changed crate-0003
     assert ($package == (dynamic-package)) 'dynamic build invalidated an unrelated package'
+    let unrelated = nix eval --raw .#crate-0000.drvPath
     let file = 'crates/crate-0009/src/lib.rs'
     "\npub const PROBE: usize = 1;\n" | save -a $file
+    assert ($unrelated == (nix eval --raw .#crate-0000.drvPath)) 'leaf edit invalidated an unrelated selector'
     let edited = units generated $dir
     assert ($edited.plan == $changed.plan) 'editing Rust source invalidated the Cargo plan'
     assert ($edited.dependencies == $changed.dependencies) 'editing Rust source invalidated the dependency graph'
@@ -128,9 +132,11 @@ def dynamic-registry [dir: path] {
     project enable-dynamic
     let start = units generated $copy
     assert ($start.paths == $expected.paths) 'dynamic registry units differ from locked units'
-    let dependencies = open --raw $start.dependencies | from json
-    assert ('memchr@2.8.4 lib' in $dependencies.release) 'registry unit missing from cached dependencies'
-    assert ('helper lib' not-in $dependencies.test) 'path dependency cached without its source'
+    let release = open --raw $start.dependencies.release | from json
+    let test = open --raw $start.dependencies.test | from json
+    assert ('memchr@2.8.4 lib' in $release.release and 'test' not-in $release) 'expected only release dependencies'
+    assert ('memchr@2.8.4 lib' in $test.test and 'release' not-in $test) 'expected only test dependencies'
+    assert ('helper lib' not-in $test.test) 'path dependency cached without its source'
     "\n" | save -a helper/src/lib.rs
     let changed = units generated $copy
     assert ($start.dependencies == $changed.dependencies) 'path dependency edit invalidated registry units'

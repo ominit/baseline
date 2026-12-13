@@ -2,6 +2,7 @@
   lib,
   pkgs,
   root,
+  localSource,
   templates,
   builder,
   data,
@@ -43,23 +44,6 @@
       tar xf ${tarball} -C "$out" --strip-components=1
     '';
 
-  pathSource = dir: let
-    src = lib.fileset.toSource {
-      inherit root;
-      fileset = lib.fileset.unions [
-        (root + "/Cargo.toml")
-        (root + "/${dir}")
-      ];
-    };
-  in {
-    dir =
-      if dir == "."
-      then "${src}"
-      else "${src}/${dir}";
-    root = "${src}";
-    store = "${src}";
-  };
-
   fetch = key: let
     prefixed = builtins.match "(.*)#([^#]*)" key;
     sourceId =
@@ -81,7 +65,16 @@
     dir = data.dirs.${key} or (stale "no directory for ${key}");
   in
     if !externalPackage key
-    then pathSource dir
+    then let
+      src = localSource dir;
+    in {
+      dir =
+        if dir == "."
+        then src
+        else "${src}/${dir}";
+      root = src;
+      store = src;
+    }
     else if package.source == "registry+https://github.com/rust-lang/crates.io-index"
     then rec {
       dir = "${registrySource package}";
@@ -122,7 +115,8 @@
       store = "${patched}";
     };
 
-  sources = lib.genAttrs (lib.unique (map packageOf (lib.concatMap (graph: builtins.attrNames data.${graph}.units) ["release" "test"]))) source;
+  packageKeys = profile: map packageOf (builtins.attrNames data.${profile}.units);
+  sources = lib.genAttrs (packageKeys "release" ++ packageKeys "test") source;
   stores = (lib.mapAttrs (_: value: value.store) sources) // cached.stores or {};
 
   reachable = deps: roots:
@@ -274,10 +268,6 @@
   };
 in {
   inherit release test;
-  dependencies = {
-    release = release.dependencies;
-    test = test.dependencies;
-    stores = lib.filterAttrs (key: _: externalPackage key) stores;
-  };
+  externalStores = lib.genAttrs (builtins.filter externalPackage (packageKeys "release")) (key: stores.${key});
   members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
 }

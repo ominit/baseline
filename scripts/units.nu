@@ -5,13 +5,15 @@ export def paths [dir: path]: nothing -> record {
 }
 
 export def generated [dir: path]: nothing -> record {
-    let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph release.plan release.dependencies
+    let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph test.graph release.plan release.dependencies test.dependencies
         | from json | each { $in.outputs.out }
+    let release = open --raw $outputs.0 | from json
+    let test = open --raw $outputs.1 | from json
     {
-        paths: (open --raw $outputs.0 | from json | reject logs)
-        graph: (open --raw $outputs.1 | from json)
-        plan: $outputs.1
-        dependencies: $outputs.2
+        paths: ($release | merge $test | reject logs)
+        graph: (open --raw $outputs.2 | from json)
+        plan: $outputs.2
+        dependencies: {release: $outputs.3 test: $outputs.4}
     }
 }
 

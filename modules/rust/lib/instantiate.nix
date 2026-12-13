@@ -11,6 +11,8 @@ let
   in
     attrs // {builder = builtins.appendContext attrs.builder param.context;};
   root = /. + builtins.getEnv "src";
+  profile = builtins.getEnv "profile";
+  release = profile == "release";
   dependencies = builtins.getEnv "dependencies";
   # readFile attaches the context of every referenced .drv. Restore only the context of each individual input.
   saved = builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile dependencies));
@@ -22,11 +24,12 @@ let
     inherit (drv) drvPath;
     outPath = builtins.appendContext drv.path {${drv.drvPath}.outputs = ["out"];};
   });
+  localSources = builtins.fromJSON (builtins.getEnv "localSources");
   units = import (builtins.getEnv "unitsFile") {
+    localSource = dir: builtins.storePath localSources.${dir};
     cached = lib.optionalAttrs (dependencies != "") {
-      release = load saved.release;
-      test = load saved.test;
-      stores = lib.mapAttrs (_: src: builtins.appendContext src.store src.context) saved.stores;
+      ${profile} = load saved.${profile};
+      stores = lib.mapAttrs (_: src: builtins.appendContext src.store src.context) (saved.stores or {});
     };
     inherit lib pkgs root;
     templates.default = template params.templates.default;
@@ -39,23 +42,29 @@ let
     stale = message: throw "baseline: invalid Cargo plan: ${message}";
   };
   paths = lib.mapAttrs (_: drv: drv.drvPath);
+  member = builtins.getEnv "member";
 in
   if dependencies == ""
   then {
-    release = save units.dependencies.release;
-    test = save units.dependencies.test;
-    stores =
-      lib.mapAttrs (_: store: {
+    ${profile} = save units.${profile}.dependencies;
+    stores = lib.optionalAttrs release (lib.mapAttrs (_: store: {
         inherit store;
         context = builtins.getContext store;
       })
-      units.dependencies.stores;
+      units.externalStores);
   }
+  else if member != ""
+  then units.members.${member}.build.drvPath
   else {
-    release = paths units.release.units;
-    test = paths units.test.units;
-    packages = lib.mapAttrs (_: member: member.build.drvPath) units.members;
-    tests = lib.mapAttrs (_: member: member.testBinaries.drvPath) units.members;
-    logs.release = units.release.log.drvPath;
-    logs.test = units.test.log.drvPath;
+    ${profile} = paths units.${profile}.units;
+    ${
+      if release
+      then "packages"
+      else "tests"
+    } = lib.mapAttrs (_: pkg:
+      if release
+      then pkg.build.drvPath
+      else pkg.testBinaries.drvPath)
+    units.members;
+    logs.${profile} = units.${profile}.log.drvPath;
   }

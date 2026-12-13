@@ -4,6 +4,7 @@
   nixpkgs,
   localPaths,
   root,
+  locked,
   memberPaths,
   checkouts,
   plan,
@@ -24,68 +25,100 @@
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
     checkouts = lib.mapAttrs (_: serialize) checkouts;
   };
-  instantiate = name: inputs:
-    pkgs.runCommand name (inputs
-      // {
-        requiredSystemFeatures = ["recursive-nix"];
-        nativeBuildInputs = [pkgs.nix];
-        # The planner needs the .drv files, not their outputs. Restore each unit's output dependencies inside nix-instantiate.
-        parameters =
-          builtins.appendContext (builtins.unsafeDiscardStringContext parameters)
-          (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext parameters));
-        passAsFile = ["parameters"];
-        inherit plan;
-        nixpkgsSrc = nixpkgs.outPath;
-        unitsFile = ./units.nix;
-      }) ''
-      export HOME=$TMPDIR
-      nix-instantiate --option allow-import-from-derivation false --eval --strict --json --read-write-mode ${./instantiate.nix} > "$out"
-    '';
-  source = paths:
-    lib.fileset.toSource {
-      inherit root;
-      fileset = lib.fileset.unions ([
-          (root + "/Cargo.lock")
-          (lib.fileset.maybeMissing (root + "/.cargo/config.toml"))
-          (lib.fileset.maybeMissing (root + "/.cargo/config"))
-        ]
-        ++ paths);
-    };
-  dependencies = instantiate "baseline-dependencies" {src = source [];};
-  graph = instantiate "baseline-graph" {
-    inherit dependencies;
-    src = source ([(root + "/Cargo.toml")] ++ map (path: root + "/${path}") localPaths);
+  environment = {
+    requiredSystemFeatures = ["recursive-nix"];
+    nativeBuildInputs = [pkgs.nix];
+    # The planner needs the .drv files, not their outputs. Restore each unit's output dependencies inside nix-instantiate.
+    parameters =
+      builtins.appendContext (builtins.unsafeDiscardStringContext parameters)
+      (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext parameters));
+    passAsFile = ["parameters"];
+    inherit plan;
+    nixpkgsSrc = nixpkgs.outPath;
+    unitsFile = ./units.nix;
   };
-  select = name: path: let
-    drv =
-      pkgs.runCommand "${name}.drv" {
+  instantiate = "nix-instantiate --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
+  metadata = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (root + "/Cargo.lock")
+      (lib.fileset.maybeMissing (root + "/.cargo/config.toml"))
+      (lib.fileset.maybeMissing (root + "/.cargo/config"))
+    ];
+  };
+  paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
+  sources = lib.genAttrs paths unitInputs.localSource;
+  memberSources = import ./member-source.nix {
+    inherit lib root locked;
+    localPaths = paths;
+  };
+  graphs = lib.genAttrs ["release" "test"] (profile: let
+    inputs =
+      environment
+      // {
+        inherit profile;
+        src = metadata;
+      };
+    generate = name: extra:
+      pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
+        export HOME=$TMPDIR
+        ${instantiate} --strict --json > "$out"
+      '';
+    dependencies = generate "dependencies" {};
+    graph = generate "graph" {
+      inherit dependencies;
+      localSources = builtins.toJSON sources;
+    };
+  in {inherit inputs dependencies graph;});
+  dynamic = profile: name: args: command: let
+    drv = pkgs.runCommand "${name}.drv" (args
+      // {
         outputHashMode = "text";
         outputHashAlgo = "sha256";
-      } ''
-        cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${graph})" "$out"
-      '';
+      })
+    command;
     output =
       if builtins ? outputOf
       then builtins.outputOf drv.outPath "out"
       else throw "baseline: enable dynamic-derivations, ca-derivations and recursive-nix in Nix, or set baseline.rust.dynamicDerivations.enable = false and run nix fmt.";
   in
-    pkgs.runCommand name {passthru = {inherit graph plan dependencies;};} ''
+    pkgs.runCommand name {
+      passthru = {
+        inherit plan;
+        inherit (graphs.${profile}) graph dependencies;
+      };
+    } ''
       ln -s ${output} "$out"
     '';
+  select = profile: name: path:
+    dynamic profile name {} ''
+      cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${graphs.${profile}.graph})" "$out"
+    '';
+  package = member: version:
+    dynamic "release" "${member}-${version}" (graphs.release.inputs
+      // {
+        inherit member;
+        inherit (graphs.release) dependencies;
+        localSources = builtins.toJSON (lib.getAttrs (memberSources member) sources);
+      }) ''
+      export HOME=$TMPDIR
+      path=$(${instantiate} --raw)
+      cp "$path" "$out"
+    '';
   member = path: let
-    inherit (lib.importTOML (root + "/${path}/Cargo.toml")) package;
-    inherit (package) name;
+    pkg = (lib.importTOML (root + "/${path}/Cargo.toml")).package;
+    inherit (pkg) name;
     version =
-      if package.version.workspace or false
+      if pkg.version.workspace or false
       then (lib.importTOML (root + "/Cargo.toml")).workspace.package.version
-      else package.version or "0.0.0";
+      else pkg.version or "0.0.0";
   in
     lib.nameValuePair name {
-      build = (select "${name}-${version}" ["packages" name]) // {inherit version;};
-      testBinaries = select "${name}-tests-${version}" ["tests" name];
+      build = (package name version) // {inherit version;};
+      testBinaries = select "test" "${name}-tests-${version}" ["tests" name];
     };
 in {
   members = lib.listToAttrs (map member memberPaths);
-  release.log = select "baseline-release.log" ["logs" "release"];
-  test.log = select "baseline-test.log" ["logs" "test"];
+  release.log = select "release" "baseline-release.log" ["logs" "release"];
+  test.log = select "test" "baseline-test.log" ["logs" "test"];
 }

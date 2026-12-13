@@ -129,6 +129,11 @@
       '';
     }).drvAttrs;
   unitInputs = {
+    localSource = dir:
+      toString (lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.unions [(root + "/Cargo.toml") (root + "/${dir}")];
+      });
     templates = {
       default = template settings;
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
@@ -140,7 +145,7 @@
     if dynamic
     then
       import ./lib/dynamic.nix {
-        inherit lib pkgs root memberPaths localPaths plan unitInputs;
+        inherit lib pkgs root memberPaths localPaths locked plan unitInputs;
         inherit (inputs) nixpkgs;
         inherit (git) checkouts;
       }
