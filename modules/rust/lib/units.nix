@@ -131,9 +131,10 @@
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
     doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
     runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
-    independent = lib.mapAttrs (key: entry:
-      externalPackage (packageOf key) && !lib.hasSuffix " doctest" key && lib.all (dep: independent.${dep}) (entry.deps or []))
-    data.${name}.units;
+    independent =
+      lib.mapAttrs (key: entry:
+        externalPackage (packageOf key) && !lib.hasSuffix " doctest" key && lib.all (dep: independent.${dep}) (entry.deps or []))
+      data.${name}.units;
     makeUnit = key: entry: let
       package = packageOf key;
       template = templates.crates.${nameOf package} or templates.default;

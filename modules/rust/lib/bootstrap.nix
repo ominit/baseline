@@ -17,11 +17,11 @@
   };
   lock = lib.importTOML (root + "/Cargo.lock");
   packages = lib.listToAttrs (lib.concatMap (pkg:
-    map (name: lib.nameValuePair name pkg) [
-      pkg.name
-      "${pkg.name} ${pkg.version}"
-    ])
-  lock.package);
+      map (name: lib.nameValuePair name pkg) [
+        pkg.name
+        "${pkg.name} ${pkg.version}"
+      ])
+    lock.package);
   closure = builtins.genericClosure {
     startSet = [{key = pname;}];
     operator = item: map (key: {inherit key;}) (packages.${item.key}.dependencies or []);

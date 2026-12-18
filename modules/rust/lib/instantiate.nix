@@ -61,10 +61,11 @@ in
       if release
       then "packages"
       else "tests"
-    } = lib.mapAttrs (_: pkg:
-      if release
-      then pkg.build.drvPath
-      else pkg.testBinaries.drvPath)
-    units.members;
+    } =
+      lib.mapAttrs (_: pkg:
+        if release
+        then pkg.build.drvPath
+        else pkg.testBinaries.drvPath)
+      units.members;
     logs.${profile} = units.${profile}.log.drvPath;
   }
