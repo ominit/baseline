@@ -1,0 +1,30 @@
+version: 2
+
+multi-ecosystem-groups:
+  toolchain:
+    schedule:
+      interval: weekly
+
+updates:
+  - package-ecosystem: nix
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: toolchain
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: toolchain
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase
+    groups:
+      cargo:
+        patterns: ["*"]
