@@ -52,31 +52,33 @@
     inherit lib root locked;
     localPaths = paths;
   };
-  graphs = lib.genAttrs ["release" "test"] (profile: let
-    inputs =
-      environment
-      // {
-        inherit profile;
-        src = metadata;
+  graphs =
+    lib.genAttrs ["release" "test"] (profile: let
+      inputs =
+        environment
+        // {
+          inherit profile;
+          src = metadata;
+        };
+      generate = name: extra:
+        pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
+          export HOME=$TMPDIR
+          ${instantiate} --strict --json > "$out"
+        '';
+      dependencies = generate "dependencies" {};
+      graph = generate "graph" {
+        inherit dependencies;
+        localSources = builtins.toJSON sources;
       };
-    generate = name: extra:
-      pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
-        export HOME=$TMPDIR
-        ${instantiate} --strict --json > "$out"
-      '';
-    dependencies = generate "dependencies" {};
-    graph = generate "graph" {
-      inherit dependencies;
-      localSources = builtins.toJSON sources;
-    };
-  in {inherit inputs dependencies graph;});
+    in {inherit inputs dependencies graph;});
   dynamic = profile: name: args: command: let
-    drv = pkgs.runCommand "${name}.drv" (args
-      // {
-        outputHashMode = "text";
-        outputHashAlgo = "sha256";
-      })
-    command;
+    drv =
+      pkgs.runCommand "${name}.drv" (args
+        // {
+          outputHashMode = "text";
+          outputHashAlgo = "sha256";
+        })
+      command;
     output =
       if builtins ? outputOf
       then builtins.outputOf drv.outPath "out"

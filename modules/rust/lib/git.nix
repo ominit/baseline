@@ -36,17 +36,18 @@
 in {
   inherit checkouts;
   outputHashes = lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (hashes.${package.source} or (stale "no hash for ${package.source}"))) packages);
-  crates = lib.concatMap (package: let
-    dir =
-      if data == null
-      then null
-      else data.dirs."${package.source}#${package.name}@${package.version}" or data.dirs."${package.name}@${package.version}" or null;
-  in
-    lib.optional (data == null || dir != null) {
-      inherit (package) name version source;
-      inherit dir;
-      checkout = checkouts.${package.source} or (stale "no hash for ${package.source}");
-      rev = lib.last (lib.splitString "#" package.source);
-    })
-  packages;
+  crates =
+    lib.concatMap (package: let
+      dir =
+        if data == null
+        then null
+        else data.dirs."${package.source}#${package.name}@${package.version}" or data.dirs."${package.name}@${package.version}" or null;
+    in
+      lib.optional (data == null || dir != null) {
+        inherit (package) name version source;
+        inherit dir;
+        checkout = checkouts.${package.source} or (stale "no hash for ${package.source}");
+        rev = lib.last (lib.splitString "#" package.source);
+      })
+    packages;
 }
