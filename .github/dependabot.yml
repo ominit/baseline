@@ -15,8 +15,6 @@ updates:
     directory: /
     patterns: ["*"]
     multi-ecosystem-group: toolchain
-    cooldown:
-      default-days: 7
 
   - package-ecosystem: cargo
     directory: /
