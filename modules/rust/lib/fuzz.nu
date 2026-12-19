@@ -12,7 +12,7 @@ def main [
     }
 
     let recipe = if $crate == null { $workspace } else { $runners | get $crate }
-    let suite = (nix build --no-link --print-out-paths $"($recipe)^out" | str trim)
+    let suite = (nix build --no-print-missing --no-link --print-out-paths $"($recipe)^out" | str trim)
     let rewind = (nix build --no-link --print-out-paths -f $engine | str trim | path join bin rewind)
     let seed = random int 0..2147483647
     let options = [
