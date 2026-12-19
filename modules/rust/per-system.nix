@@ -6,6 +6,7 @@
   config,
   lib,
   pkgs,
+  system,
   ...
 }: let
   dynamic = cfg.dynamicDerivations.enable;
@@ -94,7 +95,11 @@
     };
   };
   runTests = import ./lib/run-tests.nix {inherit lib pkgs;};
-  vmTest = import ./lib/vm-test.nix {inherit pkgs runTests;};
+  vm = {
+    cores = 2;
+    memSize = 2048;
+  };
+  vmTest = import ./lib/vm-test.nix {inherit pkgs runTests vm;};
 
   bootstrap = import ./lib/bootstrap.nix {
     inherit lib pkgs;
@@ -186,16 +191,20 @@
   };
   testBinaries = lib.mapAttrs (_: member: member.testBinaries) units.members;
 
+  guests =
+    lib.mapAttrs (name: binaries:
+      vmTest {
+        name = "test-${name}";
+        inherit binaries;
+        inherit (testSettings name) inputs env;
+      })
+    testBinaries;
+
   mkTestCheck = name: binaries: let
     test = testSettings name;
   in
     if test.vm
-    then
-      vmTest {
-        name = "test-${name}";
-        inherit binaries;
-        inherit (test) inputs env;
-      }
+    then guests.${name}.check
     else
       pkgs.runCommand "test-${name}" {
         nativeBuildInputs = test.inputs;
@@ -207,6 +216,13 @@
 
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
+  apps = lib.optionalAttrs (system == "x86_64-linux") {
+    fuzz = import ./lib/fuzz.nix {
+      inherit pkgs guests vm;
+      inherit (inputs) rewind;
+    };
+  };
+
   baseline = {
     crates = lib.mapAttrs (_: member: member.build) units.members;
     inherit testBinaries;

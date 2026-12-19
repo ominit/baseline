@@ -52,11 +52,28 @@
         "type": "github"
       }
     },
+    "rewind": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797630956,
+        "narHash": "sha256-dxDWaEDxvN1XO6DjwLHzj/J+/kYzGh2RFcqf/rDhyFE=",
+        "owner": "fzakaria",
+        "repo": "rewindvm",
+        "rev": "5c70de0cc517585941774502b99fbf834846659e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "fzakaria",
+        "repo": "rewindvm",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "advisory-db": "advisory-db",
         "flake-parts": "flake-parts",
         "nixpkgs": "nixpkgs",
+        "rewind": "rewind",
         "rust-overlay": "rust-overlay",
         "treefmt-nix": "treefmt-nix"
       }
