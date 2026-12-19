@@ -15,14 +15,16 @@ def main [
     let suite = (nix build --no-print-missing --no-link --print-out-paths $"($recipe)^out" | str trim)
     let rewind = (nix build --no-link --print-out-paths -f $engine | str trim | path join bin rewind)
     let seed = random int 0..2147483647
+    let perturbed = $schedules - 1
     let options = [
-        --json --property exit-zero --seed $seed --schedules $schedules
+        --json --property exit-zero --seed $seed --schedules $perturbed
         --cores $vm.cores --mem $vm.memSize --cwd /build --store-path $suite
     ]
     let crates = if $crate == null { $runners | columns } else { [$crate] }
+    let count = if $schedules == 1 { "1 schedule" } else { $"($schedules) schedules" }
     mut failed = []
     for name in $crates {
-        print $"Fuzzing ($name) with ($schedules) schedules, seed ($seed)"
+        print $"Fuzzing ($name) with ($count), seed ($seed)"
         let runner = if $crate == null { $suite | path join $name } else { $suite }
         let result = (
             ^$rewind check ...$options --name $name -- $runner
