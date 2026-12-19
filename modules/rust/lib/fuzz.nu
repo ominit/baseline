@@ -17,7 +17,8 @@ def main [
     let seed = random int 0..2147483647
     let perturbed = $schedules - 1
     let options = [
-        --json --property exit-zero --seed $seed --schedules $perturbed
+        --json --seed $seed --schedules $perturbed
+        --property exit-zero --property no-crash --property no-orphans --property sdk
         --cores $vm.cores --mem $vm.memSize --cwd /build --store-path $suite
     ]
     let crates = if $crate == null { $runners | columns } else { [$crate] }
@@ -31,12 +32,21 @@ def main [
             | tee --stderr { lines | each {|line| print -e $line } | ignore }
             | complete
         )
-        if $result.exit_code == 0 { continue }
-        if ($result.stdout | is-empty) { exit $result.exit_code }
+        if $result.exit_code != 0 and ($result.stdout | is-empty) { exit $result.exit_code }
 
-        let failure = ($result.stdout | from json | get schedules | where { $in.violations | is-not-empty } | first)
-        print -e $"Replay ($name): ($rewind) replay ($failure.id)"
+        let report = $result.stdout | from json
+        for id in $report.sometimes_never {
+            print -e $"warning: ($name): no schedule satisfied sometimes '($id)'"
+        }
+        if $result.exit_code == 0 { continue }
+
+        let failure = $report.schedules | where { $in.violations | is-not-empty } | first
         ^$rewind log $failure.id
+        for violation in $failure.violations {
+            let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
+            print -e $"($name), schedule ($failure.schedule)($step): ($violation.property): ($violation.why)"
+        }
+        print -e $"Replay ($name): ($rewind) replay ($failure.id)"
         $failed = ($failed | append $name)
     }
     if ($failed | is-not-empty) {
