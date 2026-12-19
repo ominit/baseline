@@ -7,25 +7,27 @@
   inputs,
   env,
 }: let
-  script = pkgs.writeShellScript "${name}-run" ''
-    ${pkgs.lib.concatLines (pkgs.lib.mapAttrsToList (name: value: "export ${name}=${pkgs.lib.escapeShellArg value}") env)}
-    exec ${runTests} ${binaries}
-  '';
+  inherit (pkgs) lib;
+  vmTools = pkgs.vmTools.override {kernel = pkgs.linux_latest;};
+  testEnv =
+    {
+      HOME = "/home/tester";
+      USER = "tester";
+      LOGNAME = "tester";
+      PATH = lib.makeBinPath (inputs ++ pkgs.stdenvNoCC.initialPath);
+    }
+    // env;
 in
-  pkgs.testers.runNixOSTest {
-    inherit name;
-    nodes.machine = {
-      users.users.tester = {
-        isNormalUser = true;
-        createHome = true;
-      };
-      environment.systemPackages = inputs;
-      virtualisation.memorySize = 2048;
-      virtualisation.cores = 2;
-    };
-    testScript = ''
-      start_all()
-      machine.wait_for_unit("multi-user.target")
-      print(machine.succeed("su - tester -c ${script} 2>&1", timeout=1800))
-    '';
-  }
+  vmTools.runInLinuxVM (pkgs.runCommand name {
+      memSize = 2048;
+      QEMU_OPTS = "-smp 2 -nic none";
+    } ''
+      echo 'tester:x:1000:1000::/home/tester:/bin/sh' >> /etc/passwd
+      echo 'tester:x:1000:' >> /etc/group
+      install -d -o 1000 -g 1000 /home/tester
+      cd /home/tester
+      timeout --kill-after=10s 30m ${lib.getExe' pkgs.util-linux "setpriv"} --reuid=1000 --regid=1000 --clear-groups \
+        env -i ${lib.escapeShellArgs (lib.mapAttrsToList (key: value: "${key}=${value}") testEnv)} \
+        ${runTests} ${binaries}
+      touch "$out"
+    '')
