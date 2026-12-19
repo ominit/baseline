@@ -4,6 +4,24 @@ baseline is an opinionated Nix flake module.
 
 It aims for correct, fast and granular builds that cache well, with as little setup in each project as possible.
 
+## Motivation
+
+I started baseline because I couldn't find a way to build Rust projects with Nix that I was completely happy with. It felt like I had to choose between granular caching and build accuracy.
+
+For granular caching, [crate2nix](https://github.com/nix-community/crate2nix) does a decent job. One derivation per crate isn't perfect, but it's good enough. The problem is that crate2nix doesn't fully respect your project's Cargo settings.
+
+For build accuracy, [crane](https://github.com/ipetkov/crane) and [naersk](https://github.com/nix-community/naersk) do it correctly by directly running Cargo. The downside is that Nix caches all the dependencies together, which isn't much use when you update one of them.
+
+baseline is my attempt to get both right. It gives each unit in Cargo's build plan its own derivation and [checks the resulting commands](#testing-changes-to-baseline) against Cargo's.
+
+baseline also comes with a few niceties I wanted in all my projects. It sets up a dev shell, formatting, Clippy, `cargo deny` and documentation checks. It uses separate derivations for each crate's release build, test binaries and test results. That way, Nix can cache each one independently and you can reuse the same test binaries in your own checks through `baseline.testBinaries`, just as baseline does for [VM tests](#tests-that-need-a-vm) and [fuzzing](#fuzzing-thread-schedules).
+
+I also wanted to avoid checking in a large generated file like crate2nix's `Cargo.nix`. baseline keeps `baseline.lock` small by recording a minimal build plan rather than generating Nix code for every crate. With [dynamic derivations](#planning-the-build) enabled, baseline doesn't need `baseline.lock` at all.
+
+---
+
+Below is LLM generated
+
 | Language | Build | Format |
 | -------- | :---: | :----: |
 | Rust     |   ✓   |   ✓    |
@@ -13,7 +31,7 @@ It aims for correct, fast and granular builds that cache well, with as little se
 | YAML     |  n/a  |   ✓    |
 | just     |  n/a  |   ✓    |
 
-## Usage
+## Nix setup
 
 ```nix
 {
@@ -33,43 +51,115 @@ It aims for correct, fast and granular builds that cache well, with as little se
 }
 ```
 
-## How Rust builds work
+### Formatting
 
-baseline builds a Rust workspace with the same commands cargo runs, but as one Nix derivation per unit. A unit is one step of a cargo build: compiling a library, binary, test or build script, running a build script, or running a library's doctests.
+`nix fmt` formats Nix files by default. Enabling Rust adds Rust and TOML formatting. After changing Cargo dependencies, update `Cargo.lock` with Cargo, then run `nix fmt` to refresh `baseline.lock`.
 
-### The lock
+To enable other formatters, add these settings next to `baseline.rust.enable`:
 
-`baseline-lock` asks cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run` and writes them to `baseline.lock`. Each unit has a key made of its package, target and mode, such as `serde@1.0.219 lib` or `app build-script run`. Its entry holds the profile, the features and the units it depends on. Anything cargo would work out from the manifest, such as the crate name or edition, stays out of the lock. `nix fmt` rewrites the lock, and evaluation stops with an error when it names a package that Cargo.lock doesn't have.
-
-### The builder
-
-Nix turns each unit into a derivation that runs `baseline-build`. The derivation gets the unit's source, the outputs of the units it depends on and the project's `.cargo/config.toml`. `baseline-build` then runs the rustc, rustdoc or build script command cargo would run, with the same arguments and environment. That covers what cargo only knows at build time: features as `--cfg` flags, `--extern` flags, `CARGO_*` variables, and what build scripts print, such as `cargo::rustc-cfg`, `cargo::rustc-link-lib` and `cargo::rustc-env`. It prints each command the way `cargo -vv` does.
-
-Registry crates come from crates.io and are checked against the checksum in Cargo.lock. Git crates come from checkouts that the lock pins by hash. A workspace member's source is its own directory plus the root Cargo.toml, so editing one member rebuilds that member's units and the units that depend on them, and nothing else.
-
-### Checking against cargo
-
-`baseline-compare` reads two `cargo -vv` logs and compares every rustc, rustdoc and build script command in them. The test scripts below build each project twice: with cargo in the Nix sandbox and with `baseline-build`. They fail if any unit's command differs. The comparison rewrites paths to name the package or unit they point into, and ignores:
-
-- `-C metadata`, `-C extra-filename` and `-C incremental`
-- options that only change how output looks, such as `--color`, `--error-format` and `--json`
-- variables that hold a path to a tool or a job count, such as `CARGO`, `RUSTC`, `NUM_JOBS` and `LD_LIBRARY_PATH`
-
-Every other argument and variable has to match exactly.
-
-### Compared with other tools
-
-crane and naersk run cargo inside the derivation, so their commands are cargo's. They cache in two layers, all dependencies and then the workspace. Changing Cargo.lock rebuilds every dependency, and changing any member rebuilds every member.
-
-crate2nix builds each crate in its own derivation with nixpkgs' `buildRustCrate`, which writes its own rustc commands. Nothing checks those against cargo's.
-
-baseline caches per unit like crate2nix, and its commands are checked against cargo's on every project it tests.
-
-## Testing changes
-
-```sh
-nix develop -c nu scripts/test-project.nu [project]
-nix develop -c nu scripts/test-generated.nu
+```nix
+baseline.formatters = {
+  json.enable = true;
+  yaml.enable = true;
+  just.enable = true;
+};
 ```
 
-`test-project.nu` builds a project's packages and checks under its locked baseline and under this checkout, then reports what newly fails. It also checks that the commands baseline's builder runs match what cargo runs. Without a project, it tests the ones in `scripts/projects.nuon` and `scripts/projects.local.nuon`. `test-generated.nu` builds random workspaces from `baseline-gen` and checks that they match what cargo builds.
+### Build and test dependencies
+
+Suppose `openssl-sys` needs OpenSSL at build time and the `cli` tests invoke Git. Set those dependencies separately in `perSystem`:
+
+```nix
+perSystem = {baseline, pkgs, ...}: {
+  packages = baseline.crates;
+
+  baseline.rust.crates.openssl-sys.buildInputs = [pkgs.openssl];
+  baseline.rust.tests.cli.inputs = [pkgs.git];
+};
+```
+
+Use `buildInputs` for libraries and `nativeBuildInputs` for programs a build runs. Put them under `baseline.rust.crates.<name>` when only one crate needs them, or under `baseline.rust` for the whole workspace. The dev shell includes the build dependencies of every crate.
+
+`baseline.rust.tests.<name>.inputs` puts programs on the test runner's `PATH`. Use `baseline.rust.tests.<name>.env` to set environment variables for those tests.
+
+### Tests that need a VM
+
+Tests normally run in the Nix build sandbox. If they only need a program on `PATH`, `inputs` is enough. If they need to create user namespaces with Bubblewrap, run them in a minimal Linux VM instead:
+
+```nix
+baseline.rust.tests.cli = {
+  inputs = [pkgs.bubblewrap];
+  vm = true;
+};
+```
+
+The VM requires KVM. It runs the same test binaries as an unprivileged user with a writable home directory.
+
+### Fuzzing thread schedules
+
+On x86_64 Linux with KVM, `nix run .#fuzz` runs each member's tests under different thread schedules using [Rewind VM](https://rewindvm.dev/). It reuses the compiled test binaries and test settings, whether or not `vm` is enabled.
+
+```sh
+nix run .#fuzz
+nix run .#fuzz -- --crate cli --schedules 32
+```
+
+The default is eight schedules per crate. The count includes the unperturbed run, so `--schedules 2` runs the tests once normally and once with a different schedule. Each invocation picks a fresh seed.
+
+A schedule fails if the test command fails, a process crashes or a child process is still running when the test command exits. The last two checks catch bugs even when the tests report success. baseline prints the test log, the property that failed and a replay command. It finishes the remaining crates before exiting with a nonzero status.
+
+The first run builds Rewind's guest kernel with Landlock enabled. `nix flake check` doesn't run the fuzzer.
+
+#### Checking properties in Rust
+
+For checks that depend on application state, add the [Rewind Rust SDK](https://github.com/fzakaria/rewindvm/tree/main/sdk) as a dev dependency. For example, a test that cancels a writer can record whether it caught the writer with messages still queued, then check the totals after shutdown:
+
+```rust
+rewind_sdk::sometimes!(queued_at_cancel > 0, "cancel-with-pending-messages");
+rewind_sdk::always!(delivered + discarded == produced, "all-messages-accounted-for");
+```
+
+A false `always!` or a call to `rewind_sdk::unreachable!` fails the schedule. If `sometimes!` runs but never sees a true condition across all schedules, baseline warns that the test missed the case you wanted to exercise. The warning doesn't fail the run.
+
+## How Rust builds work
+
+Cargo splits a build into units. For example, compiling a build script and running it are separate units.
+
+baseline gives each unit its own Nix derivation. If `cli` and `server` both depend on `common`, editing `cli` leaves `server` and `common` cached. Editing `common` rebuilds the units in both crates that depend on it.
+
+### Planning the build
+
+`baseline-lock` asks Cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run`. By default it writes the graphs to `baseline.lock` so Nix can read them during evaluation. The lock records each unit's profile, features and dependencies, along with hashes for Git checkouts.
+
+Alternatively, let Nix generate the plan at build time:
+
+```nix
+baseline.rust.dynamicDerivations.enable = true;
+```
+
+This mode still uses `Cargo.lock`, but neither reads nor writes `baseline.lock`. It requires the Nix experimental features `dynamic-derivations`, `ca-derivations` and `recursive-nix`. baseline uses this mode for its own workspace.
+
+### Building a unit
+
+Each derivation gives `baseline-build` the unit's source, its dependencies' outputs and the project's Cargo config. For a workspace member, the source includes its directory and the root `Cargo.toml`.
+
+`baseline-build` constructs the `rustc`, `rustdoc` or build script command that Cargo would run. It passes features through `--cfg`, dependencies through `--extern` and handles build script output such as `cargo::rustc-link-lib` and `cargo::rustc-env`. It logs each command in the same format as `cargo -vv`.
+
+## Testing changes to baseline
+
+Run these commands from the baseline checkout:
+
+```sh
+nix flake check
+nix develop -c nu scripts/test-project.nu
+nix develop -c nu scripts/test-generated.nu
+nix develop -c nu scripts/test-cache.nu
+```
+
+`test-project.nu` compares each project's packages and checks before and after a baseline change. It builds only the outputs that changed. If a build fails, it tries that output against the old baseline to see if the failure is new. Pass a checkout or flake reference to test one project, or leave it out to use [the project list](scripts/projects.nuon) and `scripts/projects.local.nuon` if present.
+
+`test-generated.nu` uses `baseline-gen` to create Rust workspaces. The same seed always generates the same workspace.
+
+Both scripts use `baseline-compare` to compare the commands Cargo runs in the Nix sandbox with those `baseline-build` runs. It normalizes paths and ignores differences such as artifact hashes, diagnostic formatting and job counts. A missing `--extern` or a different feature flag fails the comparison.
+
+`test-cache.nu` edits a generated workspace and checks which derivations change. Add `--dynamic` to test the build-time planner.
