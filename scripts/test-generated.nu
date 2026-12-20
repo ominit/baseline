@@ -24,7 +24,7 @@ def main [
 ] {
     let root = $env.FILE_PWD | path dirname
     let after = project snapshot ($after | default $root)
-    let out = $out | default ($root | path join target test-generated)
+    let out = $out | default ($root | path join target test-generated) | path expand
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-compare
     let bin = $root | path join target release
     let compare = $bin | path join baseline-compare
