@@ -1,4 +1,4 @@
-use super::units;
+use super::{Sequence, units};
 use crate::log::parse;
 
 fn build(workspace: &str, target: &str, hash: &str, opt_level: &str) -> String {
@@ -39,15 +39,18 @@ fn paths_name_the_unit_or_package_they_point_into() {
         ]
     );
     assert_eq!(
-        units[3].args,
+        units[3].args.iter().map(String::as_str).collect::<Vec<_>>(),
         [
             "--crate-name app",
             "--crate-type bin",
             "--edition 2021",
             "--extern dep=<dep@1.0.0 lib <dep@1.0.0>/src/lib.rs>",
-            "-L native=<app@1.0.0 OUT_DIR>",
             "src/main.rs",
         ]
+    );
+    assert_eq!(
+        units[3].ordered[&Sequence::SearchPaths],
+        ["-L native=<app@1.0.0 OUT_DIR>"]
     );
     assert_eq!(units[3].env["OUT_DIR"], "<app@1.0.0 OUT_DIR>");
     assert!(!units[3].env.contains_key("CARGO"));
@@ -57,8 +60,9 @@ fn paths_name_the_unit_or_package_they_point_into() {
 fn a_different_flag_is_kept() {
     let a = units(&parse(&build("/ws", "/t", "1111", "3")).expect("parsed")).expect("units");
     let b = units(&parse(&build("/ws", "/t", "1111", "0")).expect("parsed")).expect("units");
-    assert!(a[0].args.contains(&"-C opt-level=3".to_owned()));
-    assert!(b[0].args.contains(&"-C opt-level=0".to_owned()));
+    let level = Sequence::Codegen("opt-level".into());
+    assert_eq!(a[0].ordered[&level], ["-C opt-level=3"]);
+    assert_eq!(b[0].ordered[&level], ["-C opt-level=0"]);
 }
 
 #[test]
@@ -104,7 +108,7 @@ fn doctests_are_keyed_by_their_library_and_listing_them_is_left_out() {
     assert_eq!(cargo, baseline);
     assert_eq!(cargo[1].key, "dep@1.0.0 doctest dep/src/lib.rs");
     assert_eq!(
-        cargo[1].args,
+        cargo[1].args.iter().map(String::as_str).collect::<Vec<_>>(),
         [
             "--crate-name dep",
             "--crate-type lib",

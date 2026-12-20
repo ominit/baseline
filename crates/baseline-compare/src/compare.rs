@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::unit::Unit;
@@ -65,34 +65,51 @@ pub fn compare(cargo: &[Unit], baseline: &[Unit]) -> Report {
     report
 }
 
+fn keys<'a, K: Ord, V>(a: &'a BTreeMap<K, V>, b: &'a BTreeMap<K, V>) -> BTreeSet<&'a K> {
+    a.keys().chain(b.keys()).collect()
+}
+
 fn diff(cargo: &Unit, baseline: &Unit) -> Vec<String> {
+    if cargo == baseline {
+        return Vec::new();
+    }
     let mut lines = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < cargo.args.len() || j < baseline.args.len() {
-        match (cargo.args.get(i), baseline.args.get(j)) {
-            (Some(a), Some(b)) if a == b => {
-                i += 1;
-                j += 1;
+    for arg in cargo.args.difference(&baseline.args) {
+        lines.push(format!("- {arg}"));
+    }
+    for arg in baseline.args.difference(&cargo.args) {
+        lines.push(format!("+ {arg}"));
+    }
+    for sequence in keys(&cargo.ordered, &baseline.ordered) {
+        let a = cargo
+            .ordered
+            .get(sequence)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let b = baseline
+            .ordered
+            .get(sequence)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let len = a.len().max(b.len());
+        for i in 0..len {
+            if a.get(i) == b.get(i) {
+                continue;
             }
-            (Some(a), Some(b)) if a < b => {
-                lines.push(format!("- {a}"));
-                i += 1;
+            let position = if len > 1 {
+                format!("[{}] ", i + 1)
+            } else {
+                String::new()
+            };
+            if let Some(arg) = a.get(i) {
+                lines.push(format!("- {position}{arg}"));
             }
-            (Some(a), None) => {
-                lines.push(format!("- {a}"));
-                i += 1;
+            if let Some(arg) = b.get(i) {
+                lines.push(format!("+ {position}{arg}"));
             }
-            (_, Some(b)) => {
-                lines.push(format!("+ {b}"));
-                j += 1;
-            }
-            (None, None) => unreachable!(),
         }
     }
-    let mut names: Vec<&String> = cargo.env.keys().chain(baseline.env.keys()).collect();
-    names.sort();
-    names.dedup();
-    for name in names {
+    for name in keys(&cargo.env, &baseline.env) {
         let (a, b) = (cargo.env.get(name), baseline.env.get(name));
         if a != b {
             if let Some(a) = a {

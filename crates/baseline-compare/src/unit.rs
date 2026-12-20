@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::log::Command;
@@ -11,7 +11,8 @@ use crate::log::Command;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unit {
     pub key: String,
-    pub args: Vec<String>,
+    pub args: BTreeSet<String>,
+    pub ordered: BTreeMap<Sequence, Vec<String>>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -88,11 +89,56 @@ enum Arg {
     Input(String),
 }
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sequence {
+    Script,
+    Libraries,
+    SearchPaths,
+    Lints,
+    Remaps,
+    Codegen(String),
+    Unstable(String),
+}
+
+impl Arg {
+    fn sequence(&self) -> Option<Sequence> {
+        let (name, value) = match self {
+            Self::Flag(name) if name == "-O" => return Some(Sequence::Codegen("opt-level".into())),
+            Self::Flag(name) if name == "-g" => return Some(Sequence::Codegen("debuginfo".into())),
+            Self::Option(name, value) => (name.as_str(), value),
+            _ => return None,
+        };
+        let key = value.split_once('=').map_or(value.as_str(), |(key, _)| key);
+        match name {
+            "-l" => Some(Sequence::Libraries),
+            "-L" => Some(Sequence::SearchPaths),
+            "-A" | "-D" | "-F" | "-W" | "--force-warn" => Some(Sequence::Lints),
+            "--remap-path-prefix" => Some(Sequence::Remaps),
+            "-C" => Some(Sequence::Codegen(match key {
+                "link-args" | "link_args" => "link-arg".into(),
+                _ => key.replace('_', "-"),
+            })),
+            "-Z" => Some(Sequence::Unstable(key.replace('_', "-"))),
+            _ => None,
+        }
+    }
+}
+
 fn parse_args(args: &[String]) -> Vec<Arg> {
     let mut parsed = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let canonical = |name: &str| if name == "--codegen" { "-C" } else { name }.to_owned();
+        let canonical = |name: &str| {
+            match name {
+                "--codegen" => "-C",
+                "--allow" => "-A",
+                "--deny" => "-D",
+                "--forbid" => "-F",
+                "--warn" => "-W",
+                other => other,
+            }
+            .to_owned()
+        };
         if VALUE_FLAGS.contains(&arg.as_str()) {
             match args.next() {
                 Some(value) => parsed.push(Arg::Option(canonical(arg), value.clone())),
@@ -303,33 +349,38 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
                 (name.clone(), value)
             })
             .collect();
-        let (key, mut args): (String, Vec<String>) = match rustc {
-            Some(rustc) => (
-                key.unwrap_or_default(),
-                rustc
-                    .args
-                    .iter()
-                    .filter_map(|arg| normalize_arg(arg, &paths))
-                    .collect(),
-            ),
-            None => {
-                let key = match compiled.get(&command.program) {
-                    Some(input) => format!("{package} run {input}"),
-                    None => format!("{package} {}", paths.normalize(&command.program)),
+        let mut args = BTreeSet::new();
+        let mut ordered: BTreeMap<Sequence, Vec<String>> = BTreeMap::new();
+        let key = if let Some(rustc) = rustc {
+            for arg in &rustc.args {
+                let Some(value) = normalize_arg(arg, &paths) else {
+                    continue;
                 };
-                (
-                    key,
-                    command
-                        .args
-                        .iter()
-                        .map(|arg| paths.normalize(arg))
-                        .collect(),
-                )
+                if let Some(sequence) = arg.sequence() {
+                    ordered.entry(sequence).or_default().push(value);
+                } else {
+                    args.insert(value);
+                }
+            }
+            key.expect("rustc unit has a key")
+        } else {
+            let argv = command
+                .args
+                .iter()
+                .map(|arg| paths.normalize(arg))
+                .collect();
+            ordered.insert(Sequence::Script, argv);
+            match compiled.get(&command.program) {
+                Some(input) => format!("{package} run {input}"),
+                None => format!("{package} {}", paths.normalize(&command.program)),
             }
         };
-        args.sort();
-        args.dedup();
-        units.push(Unit { key, args, env });
+        units.push(Unit {
+            key,
+            args,
+            ordered,
+            env,
+        });
     }
     Ok(units)
 }

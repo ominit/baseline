@@ -1,73 +1,116 @@
-use std::collections::BTreeMap;
-
 use super::compare;
-use crate::unit::Unit;
+use crate::log::parse;
+use crate::unit::{Unit, units};
 
-fn unit(key: &str, args: &[&str], env: &[(&str, &str)]) -> Unit {
-    Unit {
-        key: key.to_owned(),
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        env: env
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect::<BTreeMap<_, _>>(),
-    }
+fn commands(lines: &[&str]) -> Vec<Unit> {
+    let log = lines
+        .iter()
+        .map(|line| format!("     Running `CARGO_PKG_NAME=app CARGO_PKG_VERSION=1.0.0 {line}`\n"))
+        .collect::<String>();
+    units(&parse(&log).expect("parsed")).expect("units")
 }
 
-#[test]
-fn equal_units_match() {
-    let units = [unit("a", &["--cfg x"], &[("A", "1")])];
-    let report = compare(&units, &units);
-    assert_eq!((report.matching, report.differences), (1, 0));
-    assert_eq!(report.text, "");
+fn command(line: &str) -> Vec<Unit> {
+    commands(&[line])
 }
 
 #[test]
 fn differences_are_listed_by_unit() {
-    let cargo = [
-        unit(
-            "a",
-            &["--cfg x", "-C opt-level=3"],
-            &[("A", "1"), ("B", "2")],
-        ),
-        unit("only-cargo", &[], &[]),
-    ];
-    let baseline = [
-        unit(
-            "a",
-            &["--cfg x", "-C opt-level=0"],
-            &[("A", "1"), ("C", "3")],
-        ),
-        unit("only-baseline", &[], &[]),
-    ];
+    let cargo = commands(&[
+        "A=1 B=2 rustc a.rs --cfg x -C opt-level=3",
+        "rustc only-cargo.rs",
+    ]);
+    let baseline = commands(&[
+        "A=1 C=3 rustc a.rs --cfg x -C opt-level=0",
+        "rustc only-baseline.rs",
+    ]);
     let report = compare(&cargo, &baseline);
     assert_eq!((report.matching, report.differences), (0, 3));
     assert_eq!(
         report.text,
-        "a\n  + -C opt-level=0\n  - -C opt-level=3\n  - B=2\n  + C=3\n\
-         only-baseline\n  only baseline runs it\n\
-         only-cargo\n  only cargo runs it\n"
+        "app@1.0.0 bin a.rs\n  - -C opt-level=3\n  + -C opt-level=0\n  - B=2\n  + C=3\n\
+         app@1.0.0 bin only-baseline.rs\n  only baseline runs it\n\
+         app@1.0.0 bin only-cargo.rs\n  only cargo runs it\n"
     );
 }
 
 #[test]
 fn units_with_the_same_key_pair_with_their_closest_match() {
-    let cargo = [
-        unit("a", &["-C opt-level=0"], &[]),
-        unit("a", &["-C opt-level=3"], &[]),
-    ];
-    let baseline = [
-        unit("a", &["-C opt-level=3"], &[]),
-        unit("a", &["-C opt-level=0"], &[]),
-    ];
-    let report = compare(&cargo, &baseline);
+    let debug = "rustc a.rs -C opt-level=0";
+    let release = "rustc a.rs -C opt-level=3";
+    let report = compare(&commands(&[debug, release]), &commands(&[release, debug]));
     assert_eq!((report.matching, report.differences), (2, 0));
+    assert_eq!(report.text, "");
 }
 
 #[test]
 fn a_command_run_twice_is_one_unit() {
-    let once = [unit("a", &["--cfg x"], &[])];
-    let twice = [unit("a", &["--cfg x"], &[]), unit("a", &["--cfg x"], &[])];
-    let report = compare(&twice, &once);
+    let script = "build-script-build";
+    let report = compare(&commands(&[script, script]), &command(script));
     assert_eq!((report.matching, report.differences), (1, 0));
+}
+
+#[test]
+fn reports_positions_of_reordered_and_missing_libraries() {
+    let cargo = command("rustc src/main.rs -l a -lb -la");
+    let baseline = command("rustc src/main.rs -lb -l a");
+    let report = compare(&cargo, &baseline);
+    assert_eq!((report.matching, report.differences), (0, 1));
+    assert_eq!(
+        report.text,
+        "app@1.0.0 bin src/main.rs\n  - [1] -l a\n  + [1] -l b\n  - [2] -l b\n  + [2] -l a\n  - [3] -l a\n"
+    );
+}
+
+#[test]
+fn order_matters_within_a_sequence() {
+    for (first, second) in [
+        ("-L native=a", "-Lnative=b"),
+        ("-C link-arg=a", "-Clink-arg=b"),
+        ("-C link-args=a", "-C link-arg=b"),
+        ("--codegen=opt-level=1", "-Copt-level=3"),
+        ("-O", "-C opt-level=0"),
+        ("--deny=unused", "-A unused_imports"),
+        ("--remap-path-prefix=a=b", "--remap-path-prefix=a=c"),
+    ] {
+        let cargo = command(&format!("rustc src/main.rs {first} {second}"));
+        let baseline = command(&format!("rustc src/main.rs {second} {first}"));
+        assert_eq!(
+            compare(&cargo, &baseline).differences,
+            1,
+            "{first} {second}"
+        );
+    }
+}
+
+#[test]
+fn repeats_do_not_disappear() {
+    for (program, arg) in [
+        ("rustc src/main.rs", "-la"),
+        ("rustc src/main.rs", "-C link-arg=a"),
+        ("rustdoc --test src/lib.rs", "-L native=a"),
+        ("build-script-build", "arg"),
+    ] {
+        let cargo = command(&format!("{program} {arg} {arg}"));
+        let baseline = command(&format!("{program} {arg}"));
+        assert_eq!(compare(&cargo, &baseline).differences, 1, "{program} {arg}");
+    }
+}
+
+#[test]
+fn script_arguments_are_positional() {
+    let cargo = command("build-script-build a b");
+    let baseline = command("build-script-build b a");
+    assert_eq!(compare(&cargo, &baseline).differences, 1);
+}
+
+#[test]
+fn independent_flags_may_move_between_sequences() {
+    let cargo = command(
+        "rustc src/main.rs -la --cfg x -L native=a --cfg y -C opt-level=3 -lb -C debuginfo=1 --warn=unused",
+    );
+    let baseline = command(
+        "rustc src/main.rs -Wunused -Cdebuginfo=1 --cfg y -la -lb -Ldependency=deps -Lnative=a -Copt-level=3 --cfg x",
+    );
+    assert_eq!(compare(&cargo, &baseline).matching, 1);
 }
