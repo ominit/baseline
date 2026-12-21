@@ -123,6 +123,20 @@ pub fn build_script(member: &Member) -> String {
         out,
         "    let mut report = format!(\n        \"{{{{features={{}};profile={{}}\",\n        features.join(\",\"),\n        var(\"PROFILE\"),\n    );"
     );
+    out.push_str(
+        r#"    for dir in ["primary", "fallback"] {
+        let path = std::path::Path::new(&var("OUT_DIR")).join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        println!("cargo::rustc-link-search=native={}", path.display());
+    }
+    for lib in ["m", "c", "m"] {
+        println!("cargo::rustc-link-lib={lib}");
+    }
+    for arg in ["--push-state", "--as-needed", "--pop-state"] {
+        println!("cargo::rustc-link-arg=-Wl,{arg}");
+    }
+"#,
+    );
     for dep in &member.build_deps {
         let _ = writeln!(
             out,

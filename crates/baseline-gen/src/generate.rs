@@ -222,6 +222,29 @@ fn member(
     ));
 
     let defaults = subset(rng, features, 3);
+    if let Some(&feature) = defaults.first() {
+        for (dep, spec) in build_deps.iter().enumerate() {
+            if deps
+                .iter()
+                .chain(&dev_deps)
+                .any(|other| other.target == spec.target)
+            {
+                continue;
+            }
+            let target = &members[spec.target];
+            if let Some(dep_feature) = (0..target.features).find(|f| {
+                !spec.features.contains(f)
+                    && !(spec.default_features && target.defaults.contains(f))
+            }) {
+                forwards.push(Forward {
+                    feature,
+                    kind: DepKind::Build,
+                    dep,
+                    dep_feature,
+                });
+            }
+        }
+    }
     let mut implies = Vec::new();
     for feature in 1..features {
         if rng.one_in(3) {

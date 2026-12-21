@@ -215,9 +215,13 @@ pub fn root(workspace: &Workspace) -> String {
             let _ = writeln!(out, "{} = {{ {} }}", name(*target), fields.join(", "));
         }
     }
-    let _ = writeln!(
-        out,
-        "\n[workspace.lints.rust]\nunexpected_cfgs = {{ check-cfg = [\"cfg(baseline_gen_config)\", \"cfg(baseline_gen_profile)\"], level = \"warn\" }}"
+    out.push_str(
+        r#"
+[workspace.lints.rust]
+unused = { level = "deny", priority = -1 }
+unused_variables = { level = "allow", priority = 1 }
+unexpected_cfgs = { check-cfg = ["cfg(baseline_gen_config)", "cfg(baseline_gen_profile)"], level = "warn" }
+"#,
     );
     profile(&mut out, "dev", &workspace.dev);
     profile(&mut out, "release", &workspace.release);

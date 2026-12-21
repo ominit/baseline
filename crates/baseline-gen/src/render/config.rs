@@ -19,23 +19,26 @@ pub fn cargo_config(config: &Config) -> String {
         }
         out.push('\n');
     }
-    let flags = |cfg: &str| format!("rustflags = [\"--cfg\", \"{cfg}\"]\n\n");
+    let config_flags =
+        r#"rustflags = ["--cfg", "baseline_gen_config", "-Cforce-frame-pointers=yes"]"#;
+    let profile_flags =
+        r#"rustflags = ["--cfg", "baseline_gen_profile", "-Cforce-frame-pointers=no"]"#;
     match config.rustflags {
         Rustflags::None => {}
         Rustflags::Build => {
-            let _ = write!(out, "[build]\n{}", flags("baseline_gen_config"));
+            let _ = writeln!(out, "[build]\n{config_flags}\n");
         }
         Rustflags::Target(platform) => {
             if let Some(cfg) = platform.cfg() {
-                let _ = write!(out, "[target.'{cfg}']\n{}", flags("baseline_gen_config"));
+                let _ = writeln!(out, "[target.'{cfg}']\n{config_flags}\n");
             }
         }
     }
     if config.dev_rustflags {
-        let _ = write!(out, "[profile.dev]\n{}", flags("baseline_gen_profile"));
+        let _ = writeln!(out, "[profile.dev]\n{profile_flags}\n");
     }
     if config.release_rustflags {
-        let _ = write!(out, "[profile.release]\n{}", flags("baseline_gen_profile"));
+        let _ = writeln!(out, "[profile.release]\n{profile_flags}\n");
     }
     let _ = write!(
         out,

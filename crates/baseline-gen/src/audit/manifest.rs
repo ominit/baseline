@@ -158,6 +158,7 @@ fn features(
     features: &Value,
     normal: &BTreeSet<String>,
     dev: &BTreeSet<String>,
+    build: &BTreeSet<String>,
 ) {
     for (name, enables) in features.as_table().into_iter().flatten() {
         if name == "default" {
@@ -175,6 +176,8 @@ fn features(
             } else if let Some((dep, _)) = enable.split_once('/') {
                 if dev.contains(dep) && !normal.contains(dep) {
                     Construct::DevForward
+                } else if build.contains(dep) && !normal.contains(dep) {
+                    Construct::BuildForward
                 } else {
                     Construct::Forward
                 }
@@ -340,7 +343,7 @@ pub fn member(audit: &mut Audit, member: &str, dir: &Path, manifest: &Table) -> 
         }
     }
     if let Some(features_table) = manifest.get("features") {
-        features(audit, file, features_table, &normal, &dev);
+        features(audit, file, features_table, &normal, &dev, &build);
     }
     if normal.intersection(&dev).next().is_some() {
         audit.found(Construct::DevDependencyOverlap);

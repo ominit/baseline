@@ -19,6 +19,7 @@ pub enum Construct {
     Forward,
     WeakForward,
     DevForward,
+    BuildForward,
     Bin,
     AutoBin,
     RequiredFeatures,
@@ -33,7 +34,7 @@ pub enum Construct {
 }
 
 impl Construct {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::PathDependency,
         Self::WorkspaceDependency,
         Self::RegistryDependency,
@@ -53,6 +54,7 @@ impl Construct {
         Self::Forward,
         Self::WeakForward,
         Self::DevForward,
+        Self::BuildForward,
         Self::Bin,
         Self::AutoBin,
         Self::RequiredFeatures,
@@ -94,6 +96,7 @@ impl Construct {
             Self::Forward => "feature that turns on a feature of a dependency, `dep/feature`",
             Self::WeakForward => "weak forward to an optional dependency, `dep?/feature`",
             Self::DevForward => "forward to a feature of a dev-dependency",
+            Self::BuildForward => "forward to a feature of a build-dependency",
             Self::Bin => "[[bin]] target",
             Self::AutoBin => "binary found in src/bin without a [[bin]] entry",
             Self::RequiredFeatures => "[[bin]] with `required-features`",
