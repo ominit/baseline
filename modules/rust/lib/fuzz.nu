@@ -32,7 +32,7 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         --property exit-zero --property no-crash --property no-orphans --property sdk
         --cores $vm.cores --mem $vm.memSize --cwd /build --store-path $suite
     ]
-    let crates = if $crate == null { $runners | columns } else { [$crate] }
+    let crates = if $crate == null { $workspace_crates } else { [$crate] }
     let count = if $schedules == 1 { "1 schedule" } else { $"($schedules) schedules" }
     mut failed = []
     for name in $crates {

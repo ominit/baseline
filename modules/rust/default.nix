@@ -115,6 +115,11 @@ in {
                   default = {};
                   description = "Environment variables of the tests.";
                 };
+                fuzz = lib.mkOption {
+                  type = lib.types.bool;
+                  default = true;
+                  description = "Whether `nix run .#fuzz` includes the crate when run without --crate.";
+                };
                 vm = lib.mkEnableOption "running the tests as an unprivileged user in a NixOS VM, for tests the build sandbox can't run";
               };
             });

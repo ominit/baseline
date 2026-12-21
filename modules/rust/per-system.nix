@@ -187,6 +187,7 @@
   in {
     inputs = test.inputs or [];
     env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
+    fuzz = test.fuzz or true;
     vm = test.vm or false;
   };
   testBinaries = lib.mapAttrs (_: member: member.testBinaries) units.members;
@@ -220,6 +221,7 @@ in {
     fuzz = import ./lib/fuzz.nix {
       inherit pkgs guests vm;
       inherit (inputs) rewind;
+      crates = lib.filter (name: (testSettings name).fuzz) (builtins.attrNames guests);
     };
   };
 
