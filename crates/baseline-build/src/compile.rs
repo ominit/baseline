@@ -274,24 +274,45 @@ fn scripts(
     Ok((to_link, scripts))
 }
 
-/// The `-L` paths of build scripts, with whether each is outside of the script's out dir.
-fn library_paths(scripts: &[Dep]) -> Vec<(bool, &str)> {
-    let mut library_paths: Vec<(bool, &str)> = scripts
-        .iter()
-        .flat_map(|script| {
-            let out_dir = script.info["outDir"].as_str().unwrap_or_default();
-            script.strings("libraryPaths").into_iter().map(move |path| {
-                let dir = path.split_once('=').map_or(path, |(_, dir)| dir);
-                (!dir.starts_with(out_dir), path)
-            })
-        })
-        .collect();
-    library_paths.sort_by_key(|(external, _)| *external);
-    library_paths
+struct LibraryPath<'a> {
+    value: &'a str,
+    kind: &'a str,
+    dir: &'a str,
+    owner: Option<&'a str>,
 }
 
-fn library_dir(path: &str) -> &str {
-    path.split_once('=').map_or(path, |(_, dir)| dir)
+fn library_paths(scripts: &[Dep]) -> Vec<LibraryPath<'_>> {
+    let mut paths = Vec::new();
+    for script in scripts {
+        let out = script.info["outDir"].as_str().unwrap_or_default();
+        let package = script.info["packageName"].as_str();
+        for value in script.strings("libraryPaths") {
+            let (kind, dir) = value.split_once('=').unwrap_or(("", value));
+            let owner = package.filter(|_| Path::new(dir).starts_with(out));
+            paths.push(LibraryPath {
+                value,
+                kind,
+                dir,
+                owner,
+            });
+        }
+    }
+    paths.sort_by_key(|path| path.owner.is_none());
+    paths
+}
+
+fn internal_dirs(paths: &[LibraryPath<'_>]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| path.owner.is_some())
+        .map(|path| path.dir.to_owned())
+        .collect()
+}
+
+fn doctest_paths<'a>(paths: &[LibraryPath<'a>]) -> Vec<&'a str> {
+    let mut sorted = paths.iter().collect::<Vec<_>>();
+    sorted.sort_by_key(|path| (path.kind, path.owner.is_none(), path.owner, path.value));
+    unique(sorted.into_iter().map(|path| path.value))
 }
 
 /// The cfgs of a unit's features, and the cfgs rustc should expect.
@@ -470,13 +491,9 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
 
     let (to_link, scripts) = scripts(&target, &runs, &compiled)?;
     let library_paths = library_paths(&scripts);
-    let native_dirs: Vec<String> = library_paths
-        .iter()
-        .filter(|(external, _)| !external)
-        .map(|(_, path)| library_dir(path).to_owned())
-        .collect();
-    for (_, path) in library_paths {
-        rustc.args(["-L", path]);
+    let native_dirs = internal_dirs(&library_paths);
+    for path in library_paths {
+        rustc.args(["-L", path.value]);
     }
     let pass_l_flag = target.kind == Kind::Lib || !unit.manifest.has_lib;
     for script in &scripts {
@@ -577,14 +594,10 @@ pub fn doctest(unit: &Unit, out: &Path) -> io::Result<()> {
             .collect::<Vec<_>>(),
     )?;
     let library_paths = library_paths(&scripts);
-    let native_dirs: BTreeSet<&str> = library_paths.iter().map(|(_, path)| *path).collect();
+    let native_dirs = doctest_paths(&library_paths);
 
     let mut rustdoc = Process::new("rustdoc", cwd);
-    let internal = library_paths
-        .iter()
-        .filter(|(external, _)| !external)
-        .map(|(_, path)| library_dir(path).to_owned())
-        .collect();
+    let internal = internal_dirs(&library_paths);
     for (name, value) in test_env(unit, &host, &runs, &compiled, internal)? {
         rustdoc.env(name, value);
     }

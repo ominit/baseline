@@ -2,7 +2,10 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::{applies_to, assertion_args, codegen_args, files, strip_args};
+use super::{
+    applies_to, assertion_args, codegen_args, doctest_paths, files, library_paths, strip_args,
+};
+use crate::info::Dep;
 use crate::output::LinkArgTarget;
 use crate::unit::{Kind, Target};
 
@@ -106,5 +109,36 @@ fn files_are_named_like_rustc_names_them() {
     assert_eq!(
         files(&lib, true, out, "h"),
         [("bin".to_owned(), out.join("my_lib-h"))]
+    );
+}
+
+#[test]
+fn doctests_order_native_paths_by_package_not_store_hash() {
+    let script = |package: &str, out: &str| Dep {
+        key: package.into(),
+        out: out.into(),
+        info: json!({
+            "packageName": package,
+            "outDir": out,
+            "libraryPaths": [
+                format!("native={out}/primary"),
+                format!("native={out}/fallback"),
+                "native=shared",
+            ],
+        }),
+    };
+    let scripts = [script("beta", "aaa"), script("alpha", "zzz")];
+    let paths = library_paths(&scripts);
+    assert_eq!(paths[0].value, "native=aaa/primary");
+    assert_eq!(paths[1].value, "native=aaa/fallback");
+    assert_eq!(
+        doctest_paths(&paths),
+        [
+            "native=zzz/fallback",
+            "native=zzz/primary",
+            "native=aaa/fallback",
+            "native=aaa/primary",
+            "native=shared",
+        ]
     );
 }

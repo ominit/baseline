@@ -127,6 +127,7 @@ pub fn run(unit: &Unit, out: &Path) -> io::Result<()> {
     }
     let mut info = output.to_json();
     info["package"] = unit.package.clone().into();
+    info["packageName"] = unit.manifest.name.clone().into();
     info["kind"] = "run".into();
     info["outDir"] = out_dir.to_string_lossy().into_owned().into();
     info["links"] = unit.manifest.links.clone().into();
