@@ -11,9 +11,19 @@ def main [
         exit 2
     }
 
+    let tmp = mktemp -d
+    let status = try {
+        fuzz $tmp $schedules $crate
+    } finally {
+        rm -rf $tmp
+    }
+    exit $status
+}
+
+def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> int {
     let recipe = if $crate == null { $workspace } else { $runners | get $crate }
-    let suite = (nix build --no-print-missing --no-link --print-out-paths $"($recipe)^out" | str trim)
-    let rewind = (nix build --no-link --print-out-paths -f $engine | str trim | path join bin rewind)
+    let suite = (nix build --no-print-missing --out-link ($tmp | path join suite) --print-out-paths $"($recipe)^out" | str trim)
+    let rewind = (nix build --out-link ($tmp | path join rewind) --print-out-paths -f $engine | str trim | path join bin rewind)
     let seed = random int 0..2147483647
     let perturbed = $schedules - 1
     let options = [
@@ -32,7 +42,7 @@ def main [
             | tee --stderr { lines | each {|line| print -e $line } | ignore }
             | complete
         )
-        if $result.exit_code != 0 and ($result.stdout | is-empty) { exit $result.exit_code }
+        if $result.exit_code != 0 and ($result.stdout | is-empty) { return $result.exit_code }
 
         let report = $result.stdout | from json
         for id in $report.sometimes_never {
@@ -41,7 +51,7 @@ def main [
         if $result.exit_code == 0 { continue }
 
         let failure = $report.schedules | where { $in.violations | is-not-empty } | first
-        ^$rewind log $failure.id
+        ^$rewind log $failure.id | print --raw --no-newline
         for violation in $failure.violations {
             let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
             print -e $"($name), schedule ($failure.schedule)($step): ($violation.property): ($violation.why)"
@@ -51,6 +61,7 @@ def main [
     }
     if ($failed | is-not-empty) {
         print -e $"Failed: ($failed | str join ', ')"
-        exit 1
+        return 1
     }
+    0
 }
