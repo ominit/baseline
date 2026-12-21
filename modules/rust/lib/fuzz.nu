@@ -23,7 +23,8 @@ def main [
 def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> int {
     let recipe = if $crate == null { $workspace } else { $runners | get $crate }
     let suite = (nix build --no-print-missing --out-link ($tmp | path join suite) --print-out-paths $"($recipe)^out" | str trim)
-    let rewind = (nix build --out-link ($tmp | path join rewind) --print-out-paths -f $engine | str trim | path join bin rewind)
+    let package = (nix build --out-link ($tmp | path join rewind) --print-out-paths -f $engine | str trim)
+    let rewind = $package | path join bin rewind
     let seed = random int 0..2147483647
     let perturbed = $schedules - 1
     let options = [
@@ -51,6 +52,7 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         if $result.exit_code == 0 { continue }
 
         let failure = $report.schedules | where { $in.violations | is-not-empty } | first
+        nix-store --add-root ($failure.dir | path join baseline-rewind) --realise $package | ignore
         ^$rewind log $failure.id | print --raw --no-newline
         for violation in $failure.violations {
             let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
