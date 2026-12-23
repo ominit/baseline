@@ -116,24 +116,7 @@
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
-  template = inputs:
-    (stdenv.mkDerivation {
-      name = "baseline-unit";
-      dontUnpack = true;
-      dontConfigure = true;
-      dontInstall = true;
-      dontFixup = true;
-      strictDeps = true;
-      nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
-      inherit (inputs) buildInputs;
-      env = {CARGO_NET_OFFLINE = "true";} // inputs.env;
-      passAsFile = ["unit"];
-      buildPhase = ''
-        runHook preBuild
-        ${lib.getExe builder} "$unitPath"
-        runHook postBuild
-      '';
-    }).drvAttrs;
+  template = import ./lib/unit-template.nix {inherit lib stdenv rustToolchain builder;};
   unitInputs = {
     localSource = dir:
       toString (lib.fileset.toSource {
