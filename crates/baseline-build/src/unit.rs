@@ -105,7 +105,7 @@ pub struct Unit {
     /// The workspace's directory, for a package from a path.
     pub root: Option<PathBuf>,
     pub primary: bool,
-    pub config: Option<PathBuf>,
+    pub config: PathBuf,
     pub deps: Vec<(String, PathBuf)>,
     /// For a doctest, the build script runs of the whole build, whose library paths rustdoc gets.
     pub scripts: Vec<PathBuf>,
@@ -167,7 +167,7 @@ impl Unit {
             dir,
             root: path(&spec["root"]),
             primary: spec["primary"] == true,
-            config: path(&spec["config"]),
+            config: path(&spec["config"]).ok_or_else(|| invalid(format!("{key} has no config")))?,
             scripts: spec["scripts"]
                 .as_array()
                 .into_iter()

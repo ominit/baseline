@@ -29,6 +29,7 @@
       crates = lib.mapAttrs (_: serialize) unitInputs.templates.crates;
     };
     builder = serialize unitInputs.builder;
+    config = serialize unitInputs.config;
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
     checkouts = lib.mapAttrs (_: serialize) checkouts;
   };
@@ -37,18 +38,11 @@
     nativeBuildInputs = [pkgs.nix];
     passAsFile = ["parameters"];
     inherit parameters plan;
+    lockFile = root + "/Cargo.lock";
     nixpkgsSrc = nixpkgs.outPath;
     unitsFile = ./units.nix;
   };
   instantiate = "nix-instantiate --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
-  metadata = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions [
-      (root + "/Cargo.lock")
-      (lib.fileset.maybeMissing (root + "/.cargo/config.toml"))
-      (lib.fileset.maybeMissing (root + "/.cargo/config"))
-    ];
-  };
   paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
   sources = lib.genAttrs paths (path: serialize (unitInputs.localSource path));
   memberSources = import ./member-source.nix {
@@ -57,12 +51,7 @@
   };
   graphs =
     lib.genAttrs ["release" "test"] (profile: let
-      inputs =
-        environment
-        // {
-          inherit profile;
-          src = metadata;
-        };
+      inputs = environment // {inherit profile;};
       generate = name: extra:
         pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
           export HOME=$TMPDIR

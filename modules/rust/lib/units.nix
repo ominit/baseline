@@ -1,10 +1,10 @@
 {
   lib,
   pkgs,
-  root,
   localSource,
   templates,
   builder,
+  config,
   data,
   locked,
   git,
@@ -13,19 +13,6 @@
   cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
-
-  cargoConfig = lib.findFirst builtins.pathExists null [
-    (root + "/.cargo/config.toml")
-    (root + "/.cargo/config")
-  ];
-  config =
-    if cargoConfig == null
-    then null
-    else
-      builtins.path {
-        path = cargoConfig;
-        name = "cargo-config.toml";
-      };
 
   bundle = name: attrs: buildCommand:
     derivation (templates.bundle

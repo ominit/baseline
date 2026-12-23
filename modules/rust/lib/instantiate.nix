@@ -10,7 +10,6 @@ let
     attrs = builtins.fromJSON param.json;
   in
     attrs // {builder = builtins.appendContext attrs.builder param.context;};
-  root = /. + builtins.getEnv "src";
   profile = builtins.getEnv "profile";
   release = profile == "release";
   dependencies = builtins.getEnv "dependencies";
@@ -31,15 +30,16 @@ let
       ${profile} = load saved.${profile};
       stores = lib.mapAttrs (_: src: builtins.appendContext src.store src.context) (saved.stores or {});
     };
-    inherit lib pkgs root;
+    inherit lib pkgs;
     templates.default = template params.templates.default;
     templates.bundle = template params.templates.bundle;
     templates.crates = lib.mapAttrs (_: template) params.templates.crates;
     builder = restore params.builder;
+    config = restore params.config;
     patches = lib.mapAttrs (_: restore) params.patches;
     git.checkouts = lib.mapAttrs (_: restore) params.checkouts;
     data = lib.importJSON (builtins.getEnv "plan");
-    locked = (lib.importTOML (root + "/Cargo.lock")).package;
+    locked = (lib.importTOML (builtins.getEnv "lockFile")).package;
     stale = message: throw "baseline: invalid Cargo plan: ${message}";
   };
   paths = lib.mapAttrs (_: drv: drv.drvPath);

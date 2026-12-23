@@ -9,7 +9,7 @@ fn config(text: &str) -> std::io::Result<Config> {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("config.toml");
     fs::write(&path, text).expect("written");
-    Config::read(Some(&path))
+    Config::read(&path)
 }
 
 fn unix() -> Vec<Cfg> {
@@ -59,8 +59,8 @@ fn settings_baseline_can_not_apply_are_an_error() {
 }
 
 #[test]
-fn no_config_has_no_flags() {
-    let config = Config::read(None).expect("a config");
+fn an_empty_config_has_no_flags() {
+    let config = config("").expect("a config");
     assert!(config.rustflags(TRIPLE, &unix()).expect("flags").is_empty());
 }
 

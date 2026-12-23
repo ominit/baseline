@@ -58,7 +58,7 @@ fn cfg_env(cfgs: &[Cfg], features: &[String], debug_assertions: bool) -> BTreeMa
 
 /// Runs a package's build script, with the environment cargo gives it.
 pub fn run(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(unit.config.as_deref())?;
+    let config = Config::read(&unit.config)?;
     let host = Host::read(&config)?;
     let deps = Dep::read(&unit.deps)?;
     let script = deps

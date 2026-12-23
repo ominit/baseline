@@ -370,7 +370,7 @@ fn input(unit: &Unit, target: &Target) -> io::Result<(PathBuf, PathBuf)> {
 
 /// Compiles a unit with rustc, passing what cargo passes.
 pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(unit.config.as_deref())?;
+    let config = Config::read(&unit.config)?;
     let host = Host::read(&config)?;
     let target = unit.target()?;
     let deps = Dep::read(&unit.deps)?;
@@ -579,7 +579,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
 
 /// Runs the doctests of a library with rustdoc, passing what cargo passes.
 pub fn doctest(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(unit.config.as_deref())?;
+    let config = Config::read(&unit.config)?;
     let host = Host::read(&config)?;
     let target = unit.target()?;
     let deps = Dep::read(&unit.deps)?;

@@ -111,6 +111,7 @@
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;
+    config = import ./lib/cargo-config.nix {inherit lib root;};
     patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
   };
   units =
@@ -124,7 +125,7 @@
     else
       import ./lib/units.nix (unitInputs
         // {
-          inherit lib pkgs root data locked git stale;
+          inherit lib pkgs data locked git stale;
         });
 
   cargoCommands = mkCargoCheck {

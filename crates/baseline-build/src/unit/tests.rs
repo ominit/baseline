@@ -21,7 +21,7 @@ fn unit(dir: &Path, key: &str, entry: Value) -> Unit {
         "dir": dir,
         "root": dir,
         "primary": true,
-        "config": null,
+        "config": "/nix/store/cargo-config.toml",
         "deps": {"dep@1.0.0 lib": "/nix/store/dep"},
     }))
     .expect("a unit")

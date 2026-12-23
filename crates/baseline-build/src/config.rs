@@ -46,13 +46,10 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn read(path: Option<&Path>) -> io::Result<Self> {
-        let table: Table = match path {
-            Some(path) => fs::read_to_string(path)?
-                .parse()
-                .map_err(|error| invalid(format!("{}: {error}", path.display())))?,
-            None => Table::new(),
-        };
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let table: Table = fs::read_to_string(path)?
+            .parse()
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
         for key in UNSUPPORTED {
             if get(&table, key).is_some() {
                 return Err(invalid(format!(
