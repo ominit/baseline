@@ -5,7 +5,10 @@ def uses-lock [] {
 }
 
 export def snapshot [flake: string]: nothing -> string {
-    nix flake prefetch --json $flake | from json | get storePath
+    let path = nix flake prefetch --json $flake | from json | get storePath
+    let root = mktemp --directory --tmpdir baseline-snapshot.XXXXXX | path join source
+    nix-store --realise $path --add-root $root | ignore
+    $path
 }
 
 export def write-lock [] {
