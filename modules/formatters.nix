@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  self,
   ...
 }: let
   cfg = config.baseline.formatters;
@@ -35,6 +36,13 @@ in {
           "LICENSE"
         ];
       }
+      ({config, ...}: {
+        projectRoot = lib.mkDefault (import ./formatted-files.nix {
+          inherit lib;
+          root = /. + builtins.unsafeDiscardStringContext self.outPath;
+          formatters = config.settings.formatter;
+        });
+      })
       (lib.mkIf cfg.json.enable {programs.jsonfmt.enable = true;})
       (lib.mkIf cfg.just.enable {programs.just.enable = true;})
       (lib.mkIf cfg.nix.enable {
