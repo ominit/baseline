@@ -266,7 +266,7 @@ in {
           mkdir -p "$db/.git"
           ln -s ${inputs.advisory-db}/* "$db"
           touch -d @${toString inputs.advisory-db.lastModified} "$db/.git/FETCH_HEAD"
-          cargo deny --offline --config ${denyConfig} check --allow index-failure
+          cargo deny --workspace --offline --config ${denyConfig} check --allow index-failure
         '';
       };
 
