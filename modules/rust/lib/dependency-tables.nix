@@ -1,7 +1,8 @@
-cargo:
-builtins.concatMap (table: [
-  (table.dependencies or {})
-  (table.dev-dependencies or {})
-  (table.build-dependencies or {})
-])
-([cargo] ++ builtins.attrValues (cargo.target or {}))
+let
+  tables = kinds: cargo:
+    builtins.concatMap (table: map (kind: table.${kind} or {}) kinds) ([cargo] ++ builtins.attrValues (cargo.target or {}));
+in {
+  all = tables ["dependencies" "dev-dependencies" "build-dependencies"];
+  build = tables ["dependencies" "build-dependencies"];
+  dev = tables ["dev-dependencies"];
+}

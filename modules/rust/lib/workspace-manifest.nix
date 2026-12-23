@@ -6,7 +6,7 @@
   packages,
 }: let
   dependencyTables = import ./dependency-tables.nix;
-  inherited = lib.mergeAttrsList (map (lib.filterAttrs (_: dep: (dep.workspace or false) == true)) (lib.concatMap dependencyTables packages));
+  inherited = lib.mergeAttrsList (map (lib.filterAttrs (_: dep: (dep.workspace or false) == true)) (lib.concatMap dependencyTables.all packages));
 in
   manifest
   // {

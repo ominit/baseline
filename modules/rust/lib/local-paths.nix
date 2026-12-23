@@ -21,7 +21,7 @@
     operator = {key}:
       if !lib.path.hasPrefix root key
       then throw "baseline: path dependency outside the workspace: ${toString key}"
-      else paths key (dependencyTables (lib.importTOML (key + "/Cargo.toml")));
+      else paths key (dependencyTables.all (lib.importTOML (key + "/Cargo.toml")));
   };
 in
   if builtins.length local == builtins.length members
