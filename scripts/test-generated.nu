@@ -1,5 +1,6 @@
 #!/usr/bin/env nu
 
+use build.nu
 use perf.nu
 use project.nu
 use units.nu
@@ -39,20 +40,15 @@ def main [
         if $checks.exit_code != 0 {
             error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
         }
-        let build = nix build --print-build-logs --no-link --keep-going ...($checks.stdout | from json | each {|check| $"($flake).($check)" }) | complete
-        let failed = $build.stderr
-        | parse --regex `Cannot build '/nix/store/[0-9a-z]+-(?<drv>[^']+)\.drv'\.\s+Reason: builder failed`
-        | get drv
-        | str replace --regex `^test-(.*)$` `$1`
-        | uniq
-        | sort
-        let tests = $build.stderr | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
+        let build = build ($checks.stdout | from json | each {|check| $"($flake).($check)" }) --logs
+        let failed = $build.failed.drv | str replace --regex `^test-(.*)$` `$1` | uniq | sort
+        let tests = $build.log | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
         let units = units compare $"path:($dir)" $compare
         if not $units.ok {
             $units.report | save --force ($dir | path join units.txt)
         }
         let failed = if $units.ok { $failed } else { $failed | append units }
-        {seed: $seed ok: ($build.exit_code == 0 and $units.ok) failed: ($failed | str join " ") tests: ($tests | str join ", ")}
+        {seed: $seed ok: ($build.ok and $units.ok) failed: ($failed | str join " ") tests: ($tests | str join ", ")}
     } | sort-by seed
 
     let failures = $results | where not ok | reject ok

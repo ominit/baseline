@@ -1,22 +1,18 @@
 #!/usr/bin/env nu
 
+use build.nu
 use perf.nu
 use project.nu
 use units.nu
 
-def build [drvs: list<string>]: nothing -> table<drv: string, status: string> {
+def outcomes [drvs: list<string>]: nothing -> table<drv: string, status: string> {
     if ($drvs | is-empty) {
         return []
     }
-    let result = nix build --no-link --keep-going ...($drvs | each { $in + "^*" }) | complete
-    $result.stderr
-    | parse --regex `Cannot build '/nix/store/[0-9a-z]+-(?<drv>[^']+)\.drv'\.\s+Reason: builder failed`
-    | get drv
-    | uniq
-    | each { print --stderr $"builder failed: ($in)" }
-    | ignore
+    let result = build ($drvs | each { $in + "^*" })
+    $result.failed | each { print --stderr $"($in.drv): ($in.reason)" } | ignore
     $drvs | each {|drv|
-        let built = $result.exit_code == 0 or (nix path-info ($drv + "^*") | complete).exit_code == 0
+        let built = $result.ok or (nix path-info ($drv + "^*") | complete).exit_code == 0
         {drv: $drv status: (if $built { "ok" } else { "failed" })}
     }
 }
@@ -36,8 +32,8 @@ def test [flakes: list<string>, system: string]: nothing -> int {
     | where {|row| $row.before != $row.after }
     | sort-by name
 
-    let built = build ($changes | get after | compact)
-    let rebuilt = build ($changes | where {|row| $row.before != null and (status $built $row.after "") == "failed" } | get before)
+    let built = outcomes ($changes | get after | compact)
+    let rebuilt = outcomes ($changes | where {|row| $row.before != null and (status $built $row.after "") == "failed" } | get before)
     let report = $changes | each {|row|
         {
             name: $row.name
