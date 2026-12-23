@@ -2,13 +2,14 @@
   lib,
   stdenv,
   rustToolchain,
-  src,
   cargoArtifacts,
+  cargoSources,
   cargoDeps,
-  native,
 }: {
   name,
   command,
+  native ? {},
+  source ? cargoSources.code,
   dependenciesCommand ? null,
   nativeBuildInputs ? [],
   env ? {},
@@ -18,21 +19,20 @@
       // {
         version = "0.0.0";
         strictDeps = true;
-        nativeBuildInputs = [rustToolchain] ++ native.nativeBuildInputs ++ nativeBuildInputs;
-        inherit (native) buildInputs;
+        nativeBuildInputs = [rustToolchain] ++ native.nativeBuildInputs or [] ++ nativeBuildInputs;
+        buildInputs = native.buildInputs or [];
         postPatch = ''
           diff -u ${cargoDeps}/Cargo.lock Cargo.lock
           mkdir -p .cargo
           sed "s|^directory = .*|directory = \"${cargoDeps}\"|" ${cargoDeps}/.cargo/config.toml >> .cargo/config.toml
         '';
-        env = native.env // env;
+        env = native.env or {} // env;
         buildPhase = ''
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
           export CARGO_TARGET_DIR="$TMPDIR/target"
           export CARGO_TERM_COLOR=always
           export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
-          export NEXTEST_TEST_THREADS="$NIX_BUILD_CORES"
 
           runHook preBuild
           ${script}
@@ -41,7 +41,7 @@
       });
   dependencies = mkCargoDerivation {
     pname = "${name}-dependencies";
-    src = cargoArtifacts.source;
+    src = cargoSources.dependencies;
     script = ''
       ${dependenciesCommand}
       ${cargoArtifacts.removeMembers ''"$CARGO_TARGET_DIR"''}
@@ -54,7 +54,7 @@
 in
   mkCargoDerivation {
     pname = name;
-    inherit src;
+    src = source;
     script =
       lib.optionalString (dependenciesCommand != null) (cargoArtifacts.restore dependencies ''"$CARGO_TARGET_DIR"'')
       + command;

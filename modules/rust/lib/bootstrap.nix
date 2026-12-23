@@ -6,13 +6,13 @@
   member = "crates/${pname}";
   manifest = lib.importTOML (root + "/${member}/Cargo.toml");
   rootManifest = lib.importTOML (root + "/Cargo.toml");
-  cargoToml = pkgs.writeText "Cargo.toml" (import ./workspace-manifest.nix {
+  cargoToml = pkgs.writeText "Cargo.toml" (import ./to-toml.nix {inherit lib;} (import ./workspace-manifest.nix {
       inherit lib;
       manifest = rootManifest;
     } {
-      dir = member;
-      cargo = manifest;
-    });
+      members = [member];
+      packages = [manifest];
+    }));
   lock = lib.importTOML (root + "/Cargo.lock");
   packages = lib.listToAttrs (lib.concatMap (pkg:
       map (name: lib.nameValuePair name pkg) [

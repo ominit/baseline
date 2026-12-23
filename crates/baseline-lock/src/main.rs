@@ -12,7 +12,7 @@ use clap::Parser;
 struct Args {
     /// Files of workspaces, each of which updates the baseline.lock of the nearest Cargo.lock that
     /// it's next to or under.
-    #[arg(required_unless_present = "plan")]
+    #[arg(required_unless_present_any = ["plan", "find_package"])]
     files: Vec<PathBuf>,
 
     /// A directory of crate sources from Nix, to run without the network.
@@ -21,10 +21,18 @@ struct Args {
 
     #[arg(long, requires = "sources", conflicts_with = "files")]
     plan: bool,
+
+    /// Prints the directory of a package in a git checkout.
+    #[arg(long, num_args = 2, value_names = ["NAME", "CHECKOUT"], conflicts_with_all = ["files", "plan"])]
+    find_package: Option<Vec<String>>,
 }
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
+    if let Some([name, checkout]) = args.find_package.as_deref() {
+        println!("{}", lock::dirs::find(Path::new(checkout), name)?);
+        return Ok(());
+    }
     let sources = args
         .sources
         .as_deref()

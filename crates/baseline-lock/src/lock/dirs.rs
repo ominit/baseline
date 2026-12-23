@@ -43,11 +43,25 @@ fn find_package(checkout: &Path, name: &str) -> io::Result<PathBuf> {
         .ok_or_else(|| invalid(format!("no package {name} in {}", checkout.display())))
 }
 
+fn relative(dir: &Path, root: &Path) -> String {
+    let relative = dir.strip_prefix(root).unwrap_or(dir);
+    if relative.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        relative.to_string_lossy().into_owned()
+    }
+}
+
+/// The directory of the package `name` relative to the root of `checkout`.
+pub fn find(checkout: &Path, name: &str) -> io::Result<String> {
+    Ok(relative(&find_package(checkout, name)?, checkout))
+}
+
 /// The directory of a git package relative to the root of its checkout. Cargo marks the root of
 /// its own checkouts with a `.cargo-ok` file. A checkout from elsewhere is searched for the package.
 fn checkout_dir(dir: &Path, name: &str, checkout: Option<&Path>) -> io::Result<String> {
-    let (root, dir) = match checkout {
-        Some(checkout) => (checkout.to_path_buf(), find_package(checkout, name)?),
+    match checkout {
+        Some(checkout) => find(checkout, name),
         None => {
             let root = dir
                 .ancestors()
@@ -55,15 +69,9 @@ fn checkout_dir(dir: &Path, name: &str, checkout: Option<&Path>) -> io::Result<S
                 .ok_or_else(|| {
                     invalid(format!("{} is not in a cargo git checkout", dir.display()))
                 })?;
-            (root.to_path_buf(), dir.to_path_buf())
+            Ok(relative(dir, root))
         }
-    };
-    let relative = dir.strip_prefix(&root).unwrap_or(&dir);
-    Ok(if relative.as_os_str().is_empty() {
-        ".".to_owned()
-    } else {
-        relative.to_string_lossy().into_owned()
-    })
+    }
 }
 
 /// Where evaluation finds the source of a package that isn't from a registry: the directory of a

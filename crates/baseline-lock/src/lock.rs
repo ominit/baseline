@@ -1,5 +1,5 @@
 mod cargo;
-mod dirs;
+pub mod dirs;
 mod units;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

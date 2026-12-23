@@ -4,29 +4,22 @@
   lockFile,
   vendored,
   gitCrates,
-  planFile,
+  planner,
 }: let
   link = crate: let
     copy = ".git-checkouts/${crate.rev}";
-    short = "${crate.name}@${crate.version}";
-    directory =
-      if planFile == null
-      then lib.escapeShellArg crate.dir
-      else ''$(${lib.getExe pkgs.jq} -r --arg short ${lib.escapeShellArg short} --arg full ${lib.escapeShellArg "${crate.source}#${short}"} '.dirs[$full] // .dirs[$short] // empty' ${planFile})'';
     entry = lib.escapeShellArg "${crate.name}-${crate.version}";
   in ''
-    dir=${directory}
-    if [ -n "$dir" ]; then
-      if [ ! -e ${copy} ]; then
-        cp -r ${crate.checkout} ${copy}
-        chmod -R u+w ${copy}
-      fi
-      if [ "$dir" = . ]; then dir=${copy}; else dir=${copy}/"$dir"; fi
-      rm -r "$dir"
-      cp -rH ${entry} "$dir"
-      rm ${entry}
-      ln -s "$dir" ${entry}
+    dir=$(${lib.getExe planner} --find-package ${lib.escapeShellArg crate.name} ${crate.checkout})
+    if [ ! -e ${copy} ]; then
+      cp -r ${crate.checkout} ${copy}
+      chmod -R u+w ${copy}
     fi
+    if [ "$dir" = . ]; then dir=${copy}; else dir=${copy}/"$dir"; fi
+    rm -r "$dir"
+    cp -rH ${entry} "$dir"
+    rm ${entry}
+    ln -s "$dir" ${entry}
   '';
 in
   # Cargo builds a git dependency inside a checkout of its whole repository, and some crates read

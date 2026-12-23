@@ -23,21 +23,6 @@
   memberPaths = manifest.workspace.members;
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
-  src = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions (
-      [
-        (root + "/Cargo.lock")
-        (root + "/Cargo.toml")
-        (lib.fileset.maybeMissing (root + "/.cargo"))
-        (lib.fileset.maybeMissing (root + "/.config"))
-        (lib.fileset.maybeMissing (root + "/clippy.toml"))
-      ]
-      ++ lib.optional (!dynamic) (lib.fileset.maybeMissing (root + "/baseline.lock"))
-      ++ map (path: root + "/${path}") localPaths
-    );
-  };
-
   data =
     if dynamic
     then null
@@ -57,13 +42,15 @@
     cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.mapAttrs (_: toString) git.checkouts))} "$out/git.json"
   '';
 
-  cargoArtifacts = import ./lib/cargo-artifacts.nix {
-    inherit lib manifest root localPaths;
-    inherit (pkgs) formats runCommand;
+  workspaceManifest = import ./lib/workspace-manifest.nix {inherit lib manifest;};
+  cargoSources = import ./lib/cargo-sources.nix {
+    inherit lib manifest root localPaths workspaceManifest;
+    inherit (pkgs) runCommand;
+    denySettings = cfg.deny.settings;
   };
   plan = import ./lib/plan.nix {
-    inherit lib pkgs root src localPaths rustToolchain lockSources planner;
-    inherit (cargoArtifacts) manifests;
+    inherit lib pkgs rustToolchain lockSources planner;
+    source = cargoSources.plan;
   };
 
   inputsOf = name: let
@@ -82,15 +69,14 @@
   };
 
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib rustToolchain src stdenv cargoArtifacts;
-    native = allInputs;
+    inherit lib rustToolchain stdenv cargoSources;
+    cargoArtifacts = import ./lib/cargo-artifacts.nix {
+      inherit lib cargoSources;
+      members = memberPaths;
+    };
     cargoDeps = import ./lib/cargo-vendor.nix {
-      inherit lib pkgs vendored;
+      inherit lib pkgs vendored planner;
       gitCrates = git.crates;
-      planFile =
-        if dynamic
-        then plan
-        else null;
       lockFile = root + "/Cargo.lock";
     };
   };
@@ -116,7 +102,6 @@
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
-  workspaceManifest = import ./lib/workspace-manifest.nix {inherit lib manifest;};
   template = import ./lib/unit-template.nix {inherit lib stdenv rustToolchain builder;};
   unitInputs = {
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
@@ -144,6 +129,7 @@
 
   cargoCommands = mkCargoCheck {
     name = "cargo-commands";
+    native = allInputs;
     command = ''
       export CARGO_TERM_COLOR=never
       mkdir -p "$out"
@@ -260,6 +246,8 @@ in {
 
       clippy = mkCargoCheck {
         name = "clippy";
+        native = allInputs;
+        source = cargoSources.clippy;
         dependenciesCommand = ''
           cargo clippy --workspace --all-targets --all-features
         '';
@@ -270,6 +258,7 @@ in {
 
       deny = mkCargoCheck {
         name = "deny";
+        source = cargoSources.deny;
         nativeBuildInputs = [pkgs.cargo-deny];
         command = ''
           db="$HOME/.cargo/advisory-dbs/advisory-db-3157b0e258782691"
@@ -282,6 +271,7 @@ in {
 
       doc = mkCargoCheck {
         name = "doc";
+        native = allInputs;
         env.RUSTDOCFLAGS = "--deny warnings";
         dependenciesCommand = ''
           cargo doc --workspace --no-deps

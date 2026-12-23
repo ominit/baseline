@@ -4,6 +4,7 @@
   root,
   workspaceManifest,
 }: dir: let
+  toToml = import ./to-toml.nix {inherit lib;};
   source = lib.fileset.toSource {
     inherit root;
     fileset = root + "/${dir}";
@@ -25,10 +26,10 @@ in
           cp "$manifestPath" "$out/Cargo.toml"
         ''
       ];
-      manifest = workspaceManifest {
-        inherit dir;
-        cargo = lib.importTOML (root + "/${dir}/Cargo.toml");
-      };
+      manifest = toToml (workspaceManifest {
+        members = [dir];
+        packages = [(lib.importTOML (root + "/${dir}/Cargo.toml"))];
+      });
       passAsFile = ["manifest"];
       preferLocalBuild = true;
       allowSubstitutes = false;
