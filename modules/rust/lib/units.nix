@@ -27,6 +27,14 @@
         name = "cargo-config.toml";
       };
 
+  bundle = name: attrs: buildCommand:
+    derivation (templates.bundle
+      // attrs
+      // {
+        inherit name buildCommand;
+        passAsFile = ["buildCommand"] ++ attrs.passAsFile;
+      });
+
   packageOf = key: builtins.head (lib.splitString " " key);
   externalPackage = package: lib.hasInfix "@" package && !lib.hasPrefix "path#" package;
   # The name in a package key: `name`, `name@version` or `source#name@version`.
@@ -181,15 +189,15 @@
         build-dependencies = group (matching "build-script( host)?" targets);
       };
     log =
-      pkgs.runCommand "baseline-${name}.log" {
-        passthru.byKey = units;
+      bundle "baseline-${name}.log" {
         units = lib.concatLines (map toString (builtins.attrValues units));
         passAsFile = ["units"];
       } ''
         while read -r unit; do
           cat "$unit/nix-support/baseline-log"
         done < "$unitsPath" > "$out"
-      '';
+      ''
+      // {byKey = units;};
   };
   release = graph "release";
   test = graph "test";
@@ -214,9 +222,8 @@
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
   in {
     build =
-      pkgs.runCommand "${name}-${versionOf package}" {
+      bundle "${name}-${versionOf package}" {
         version = versionOf package;
-        nativeBuildInputs = [pkgs.jq pkgs.perl];
         units = unitList release releaseRoots;
         sources = lib.concatLines (lib.unique releaseSources);
         reports = release.reports package releaseRoots;
@@ -248,8 +255,7 @@
       '';
 
     testBinaries =
-      pkgs.runCommand "${name}-tests-${versionOf package}" {
-        nativeBuildInputs = [pkgs.jq];
+      bundle "${name}-tests-${versionOf package}" {
         units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
         doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
         reports = test.reports package testRoots;

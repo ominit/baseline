@@ -122,6 +122,7 @@
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
     templates = {
       default = template settings;
+      bundle = (pkgs.runCommand "baseline-bundle" {nativeBuildInputs = [pkgs.jq pkgs.perl];} "").drvAttrs;
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;

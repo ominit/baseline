@@ -3,7 +3,7 @@ let
     config = {};
     overlays = [];
   };
-  inherit (pkgs) lib;
+  lib = import (builtins.getEnv "nixpkgsSrc" + "/lib");
   params = lib.importJSON (builtins.getEnv "parametersPath");
   restore = param: builtins.appendContext (builtins.fromJSON param.json) param.context;
   template = param: let
@@ -33,6 +33,7 @@ let
     };
     inherit lib pkgs root;
     templates.default = template params.templates.default;
+    templates.bundle = template params.templates.bundle;
     templates.crates = lib.mapAttrs (_: template) params.templates.crates;
     builder = restore params.builder;
     patches = lib.mapAttrs (_: restore) params.patches;

@@ -25,6 +25,7 @@
   parameters = planningInput {
     templates = {
       default = serialize unitInputs.templates.default;
+      bundle = serialize unitInputs.templates.bundle;
       crates = lib.mapAttrs (_: serialize) unitInputs.templates.crates;
     };
     builder = serialize unitInputs.builder;
