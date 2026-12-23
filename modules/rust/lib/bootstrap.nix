@@ -5,16 +5,14 @@
 }: pname: let
   member = "crates/${pname}";
   manifest = lib.importTOML (root + "/${member}/Cargo.toml");
-  inherit (lib.importTOML (root + "/Cargo.toml")) workspace;
-  inherited = lib.filterAttrs (_: dep: dep.workspace or false) (manifest.dependencies // manifest.dev-dependencies);
-  cargoToml = (pkgs.formats.toml {}).generate "Cargo.toml" {
-    workspace =
-      workspace
-      // {
-        members = [member];
-        dependencies = builtins.intersectAttrs inherited workspace.dependencies;
-      };
-  };
+  rootManifest = lib.importTOML (root + "/Cargo.toml");
+  cargoToml = pkgs.writeText "Cargo.toml" (import ./workspace-manifest.nix {
+      inherit lib;
+      manifest = rootManifest;
+    } {
+      dir = member;
+      cargo = manifest;
+    });
   lock = lib.importTOML (root + "/Cargo.lock");
   packages = lib.listToAttrs (lib.concatMap (pkg:
       map (name: lib.nameValuePair name pkg) [
@@ -33,7 +31,7 @@
 in
   pkgs.rustPlatform.buildRustPackage {
     inherit pname;
-    version = workspace.package.version;
+    version = rootManifest.workspace.package.version;
     src = lib.fileset.toSource {
       inherit root;
       fileset = root + "/${member}";

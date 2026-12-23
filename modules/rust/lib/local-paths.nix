@@ -13,15 +13,7 @@
           lib.optional (dep ? path) {key = dir + "/${dep.path}";}
       ) (builtins.attrValues table))
     tables;
-  dependencies = dir: cargo: let
-    tables = [cargo] ++ builtins.attrValues (cargo.target or {});
-  in
-    paths dir (lib.concatMap (table: [
-        (table.dependencies or {})
-        (table.dev-dependencies or {})
-        (table.build-dependencies or {})
-      ])
-      tables);
+  dependencyTables = import ./dependency-tables.nix;
   packages = builtins.genericClosure {
     startSet =
       map (dir: {key = root + "/${dir}";}) members
@@ -29,7 +21,7 @@
     operator = {key}:
       if !lib.path.hasPrefix root key
       then throw "baseline: path dependency outside the workspace: ${toString key}"
-      else dependencies key (lib.importTOML (key + "/Cargo.toml"));
+      else paths key (dependencyTables (lib.importTOML (key + "/Cargo.toml")));
   };
 in
   if builtins.length local == builtins.length members

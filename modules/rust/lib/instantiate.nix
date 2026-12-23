@@ -26,7 +26,7 @@ let
   });
   localSources = builtins.fromJSON (builtins.getEnv "localSources");
   units = import (builtins.getEnv "unitsFile") {
-    localSource = dir: builtins.storePath localSources.${dir};
+    localSource = dir: restore localSources.${dir};
     cached = lib.optionalAttrs (dependencies != "") {
       ${profile} = load saved.${profile};
       stores = lib.mapAttrs (_: src: builtins.appendContext src.store src.context) (saved.stores or {});

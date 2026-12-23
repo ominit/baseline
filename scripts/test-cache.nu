@@ -77,7 +77,7 @@ def registry [] {
     project write-lock
     let root = cache snapshot
     assert ($root.graph.release != $removed.graph.release) 'expected a feature change'
-    cache check 'workspace dependency features' $removed $root --also-allowed ($removed.graph.dirs | columns)
+    cache check 'workspace dependency features' $removed $root crate-0009
     open --raw $manifest | str replace 'memchr.workspace = true' 'memchr = { workspace = true, features = ["default"] }' | save -f $manifest
     project write-lock
     let local = cache snapshot
@@ -155,6 +155,12 @@ def test [baseline: path, tmp: path, --dynamic] {
     assert (($users | where { 'crate-0003 lib' in ($in.entry.deps? | default []) } | length) > 2) 'expected a shared dependency'
     'unrelated' | save NOTES
     cache check 'unrelated workspace file' $original (cache snapshot)
+    let root = open --raw Cargo.toml
+    $root | str replace '[workspace.dependencies]' "[workspace.dependencies]\nunused = \"1.0.0\"" | save -f Cargo.toml
+    cache check 'unrelated workspace dependency' $original (cache snapshot)
+    $root | str replace "\n[workspace.lints.rust]\n" "\n[workspace.lints.rust]\nunused_labels = \"warn\"\n" | save -f Cargo.toml
+    cache check 'workspace lint' $original (cache snapshot) ...($original.graph.dirs | columns)
+    $root | save -f Cargo.toml
     for member in [crate-0009 crate-0003] {
         cache check $"edit ($member)" $original (cache edit $"crates/($member)/src/lib.rs") $member
     }

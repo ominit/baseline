@@ -141,7 +141,7 @@ This mode still uses `Cargo.lock`, but neither reads nor writes `baseline.lock`.
 
 ### Building a unit
 
-Each derivation gives `baseline-build` the unit's source, its dependencies' outputs and the project's Cargo config. For a workspace member, the source includes its directory and the root `Cargo.toml`.
+Each derivation gives `baseline-build` the unit's source, its dependencies' outputs and the project's Cargo config. For a workspace member, the source includes its directory and the root `Cargo.toml`, minus the other members and any workspace dependencies it doesn't inherit.
 
 `baseline-build` constructs the `rustc`, `rustdoc` or build script command that Cargo would run. It passes features through `--cfg`, dependencies through `--extern` and handles build script output such as `cargo::rustc-link-lib` and `cargo::rustc-env`. It logs each command in the same format as `cargo -vv`.
 

@@ -16,7 +16,13 @@
     inherit json;
     context = builtins.getContext json;
   };
-  parameters = builtins.toJSON {
+  # The planner needs the .drv files, not their outputs. Restore each input's output dependencies inside nix-instantiate.
+  planningInput = value: let
+    json = builtins.toJSON value;
+  in
+    builtins.appendContext (builtins.unsafeDiscardStringContext json)
+    (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext json));
+  parameters = planningInput {
     templates = {
       default = serialize unitInputs.templates.default;
       crates = lib.mapAttrs (_: serialize) unitInputs.templates.crates;
@@ -28,12 +34,8 @@
   environment = {
     requiredSystemFeatures = ["recursive-nix"];
     nativeBuildInputs = [pkgs.nix];
-    # The planner needs the .drv files, not their outputs. Restore each unit's output dependencies inside nix-instantiate.
-    parameters =
-      builtins.appendContext (builtins.unsafeDiscardStringContext parameters)
-      (lib.mapAttrs (_: _: {path = true;}) (builtins.getContext parameters));
     passAsFile = ["parameters"];
-    inherit plan;
+    inherit parameters plan;
     nixpkgsSrc = nixpkgs.outPath;
     unitsFile = ./units.nix;
   };
@@ -47,7 +49,7 @@
     ];
   };
   paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
-  sources = lib.genAttrs paths unitInputs.localSource;
+  sources = lib.genAttrs paths (path: serialize (unitInputs.localSource path));
   memberSources = import ./member-source.nix {
     inherit lib root locked;
     localPaths = paths;
@@ -68,7 +70,7 @@
       dependencies = generate "dependencies" {};
       graph = generate "graph" {
         inherit dependencies;
-        localSources = builtins.toJSON sources;
+        localSources = planningInput sources;
       };
     in {inherit inputs dependencies graph;});
   dynamic = profile: name: args: command: let
@@ -101,7 +103,7 @@
       // {
         inherit member;
         inherit (graphs.release) dependencies;
-        localSources = builtins.toJSON (lib.getAttrs (memberSources member) sources);
+        localSources = planningInput (lib.getAttrs (memberSources member) sources);
       }) ''
       export HOME=$TMPDIR
       path=$(${instantiate} --raw)

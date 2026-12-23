@@ -116,13 +116,10 @@
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
+  workspaceManifest = import ./lib/workspace-manifest.nix {inherit lib manifest;};
   template = import ./lib/unit-template.nix {inherit lib stdenv rustToolchain builder;};
   unitInputs = {
-    localSource = dir:
-      toString (lib.fileset.toSource {
-        inherit root;
-        fileset = lib.fileset.unions [(root + "/Cargo.toml") (root + "/${dir}")];
-      });
+    localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
     templates = {
       default = template settings;
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
