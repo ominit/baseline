@@ -4,13 +4,17 @@ export def paths [dir: path]: nothing -> record {
     nix eval --json --impure --file $file --argstr project $"path:($dir)" drvs | from json
 }
 
+export def checks [dir: path]: nothing -> record {
+    nix eval --json --impure --file $file --argstr project $"path:($dir)" drvs.checks | from json
+}
+
 export def generated [dir: path]: nothing -> record {
     let outputs = nix build --no-link --json --option allow-import-from-derivation false --impure --file $file --argstr project $"path:($dir)" release.graph test.graph release.plan release.dependencies test.dependencies
         | from json | each { $in.outputs.out }
     let release = open --raw $outputs.0 | from json
     let test = open --raw $outputs.1 | from json
     {
-        paths: ($release | merge $test | reject logs)
+        paths: ($release | merge $test | reject logs | insert checks (checks $dir))
         graph: (open --raw $outputs.2 | from json)
         plan: $outputs.2
         dependencies: {release: $outputs.3 test: $outputs.4}

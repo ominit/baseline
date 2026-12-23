@@ -33,6 +33,7 @@
     };
   config = outputs.allSystems.${system};
   inherit (config.baseline) unitLogs;
+  inherit (config) checks;
   paths = builtins.mapAttrs (_: drv: drv.drvPath);
 in
   unitLogs
@@ -43,5 +44,10 @@ in
       test = paths unitLogs.test.byKey;
       packages = paths config.packages;
       tests = paths config.baseline.testBinaries;
+      checks = paths {
+        inherit (checks) clippy deny doc treefmt;
+        clippy-dependencies = checks.clippy.dependencies;
+        doc-dependencies = checks.doc.dependencies;
+      };
     };
   }

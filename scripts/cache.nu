@@ -40,7 +40,9 @@ def changes [before: record, after: record, sources: list<string>] {
     {release: $release.keys test: $test.keys packages: $release.packages tests: $test.packages}
 }
 
-export def check [label: string, before: record, after: record, ...sources: string, --also-allowed: list<string> = []] {
+export def check [label: string, before: record, after: record, ...sources: string, --also-allowed: list<string> = [], --checks: list<string> = []] {
+    let rerun = $before.paths.checks | columns | where {|name| ($before.paths.checks | get $name) != ($after.paths.checks | get $name) }
+    assert (($rerun | sort) == ($checks | sort)) $"($label) reran ($rerun | sort | to nuon) instead of ($checks | sort | to nuon)"
     let required = changes $before.graph $after.graph $sources
     let allowed = if ($also_allowed | is-empty) { $required } else {
         changes $before.graph $after.graph ($sources | append $also_allowed)
@@ -60,12 +62,17 @@ export def check [label: string, before: record, after: record, ...sources: stri
     print $"($label) passed. Changed units: release ($counts.0), test ($counts.1). Packages: ($counts.2). Test bundles: ($counts.3)."
 }
 
-export def edit [file: path] {
-    let src = open --raw $file
+export def add-text [file: path, text: string] {
+    let src = if ($file | path exists) { open --raw $file }
     try {
-        "\npub const CACHE_PROBE: usize = 1;\n" | save --append $file
+        mkdir ($file | path dirname)
+        $text | save --append $file
         snapshot
     } finally {
-        $src | save -f $file
+        if $src == null { rm $file } else { $src | save -f $file }
     }
+}
+
+export def edit [file: path] {
+    add-text $file "\npub const CACHE_PROBE: usize = 1;\n"
 }

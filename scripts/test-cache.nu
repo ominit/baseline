@@ -6,6 +6,10 @@ use perf.nu
 use project.nu
 use units.nu
 
+const code = [clippy doc treefmt]
+const manifests = [clippy deny doc treefmt]
+const dependencies = [clippy clippy-dependencies deny doc doc-dependencies treefmt]
+
 def edited-paths [member: string] {
     (cache edit $"crates/($member)/src/lib.rs").paths
 }
@@ -31,7 +35,7 @@ def tools [baseline: path, tmp: path, original: record] {
     chmod -R u+w $copy
     "\n" | save --append ($copy | path join crates baseline-gen src main.rs)
     nix flake lock --override-input baseline $"path:($copy)" --output-lock-file flake.lock
-    cache check 'baseline-gen edit' $original (cache snapshot)
+    cache check 'baseline-gen edit' $original (cache snapshot) --checks [treefmt]
 
     do {
         cd $copy
@@ -40,10 +44,10 @@ def tools [baseline: path, tmp: path, original: record] {
         cargo metadata --format-version 1 --quiet | ignore
     }
     nix flake lock --override-input baseline $"path:($copy)" --output-lock-file flake.lock
-    cache check 'baseline-gen dependency' $original (cache snapshot)
+    cache check 'baseline-gen dependency' $original (cache snapshot) --checks [treefmt]
     "\n" | save --append ($copy | path join crates baseline-build src main.rs)
     nix flake lock --override-input baseline $"path:($copy)" --output-lock-file flake.lock
-    cache check 'builder edit' $original (cache snapshot) ...($original.graph.dirs | columns)
+    cache check 'builder edit' $original (cache snapshot) ...($original.graph.dirs | columns) --checks [treefmt]
     $flake | save -f flake.lock
 }
 
@@ -63,26 +67,26 @@ def registry [] {
     open --raw $manifest | str replace '[dependencies]' "[dependencies]\nitoa.workspace = true" | save -f $manifest
     update-dep crate-0009
     let added = cache snapshot
-    cache check 'add dependency' $base $added crate-0009
+    cache check 'add dependency' $base $added crate-0009 --checks $dependencies
     update-dep itoa "--precise" "1.0.18"
     let pinned = cache snapshot
     assert ('itoa@1.0.18 lib' in $pinned.paths.release and 'itoa@1.0.18 lib' not-in $added.paths.release) 'expected a registry version change'
-    cache check 'registry version' $added $pinned
+    cache check 'registry version' $added $pinned --checks $dependencies
     open --raw $manifest | str replace "itoa.workspace = true\n" '' | save -f $manifest
     update-dep crate-0009
     let removed = cache snapshot
-    cache check 'remove dependency' $pinned $removed crate-0009
+    cache check 'remove dependency' $pinned $removed crate-0009 --checks $dependencies
     assert ($removed.paths == $base.paths) 'removing dependency did not recover original derivations'
     open --raw Cargo.toml | str replace 'memchr = "=2.8.4"' 'memchr = { version = "=2.8.4", default-features = false }' | save -f Cargo.toml
     project write-lock
     let root = cache snapshot
     assert ($root.graph.release != $removed.graph.release) 'expected a feature change'
-    cache check 'workspace dependency features' $removed $root crate-0009
+    cache check 'workspace dependency features' $removed $root crate-0009 --checks $dependencies
     open --raw $manifest | str replace 'memchr.workspace = true' 'memchr = { workspace = true, features = ["default"] }' | save -f $manifest
     project write-lock
     let local = cache snapshot
     assert ($local.graph.release == $removed.graph.release) 'member did not restore features'
-    cache check 'member dependency features' $root $local crate-0009
+    cache check 'member dependency features' $root $local crate-0009 --checks $dependencies
 }
 
 def dynamic-package [] {
@@ -97,7 +101,8 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     assert (not ("baseline.lock" | path exists)) 'dynamic formatter wrote baseline.lock'
     let original = units generated $dir
     assert ($original.graph == ($locked.graph | reject git)) 'dynamic plan differs from the lock'
-    assert ($original.paths == $locked.paths) 'dynamic units differ from locked units'
+    let shared = {|snapshot| $snapshot.paths | reject checks.treefmt }
+    assert ((do $shared $original) == (do $shared $locked)) 'dynamic units or checks differ from locked ones'
     'invalid' | save baseline.lock
     let package = dynamic-package
     let target = nix-store -q --outputs $locked.paths.packages.crate-0009 | str trim
@@ -106,7 +111,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     open --raw $manifest | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --offline --quiet }
     let changed = units generated $dir
-    cache check 'dynamic dependency version' $original $changed crate-0003
+    cache check 'dynamic dependency version' $original $changed crate-0003 --checks $dependencies
     assert ($package == (dynamic-package)) 'dynamic build invalidated an unrelated package'
     let unrelated = nix eval --raw .#crate-0000.drvPath
     let file = 'crates/crate-0009/src/lib.rs'
@@ -115,8 +120,13 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     let edited = units generated $dir
     assert ($edited.plan == $changed.plan) 'editing Rust source invalidated the Cargo plan'
     assert ($edited.dependencies == $changed.dependencies) 'editing Rust source invalidated the dependency graph'
-    cache check 'dynamic leaf' $changed $edited crate-0009
+    cache check 'dynamic leaf' $changed $edited crate-0009 --checks $code
     assert ($package != (dynamic-package)) 'dynamic build reused a changed package'
+    '' | save crates/crate-0009/src/extra.rs
+    'notes' | save crates/crate-0009/README.md
+    let files = units generated $dir
+    assert ($files.plan == $edited.plan) 'a file that is no target invalidated the Cargo plan'
+    cache check 'dynamic new files' $edited $files crate-0009 --checks $code
     mkdir crates/crate-0009/tests
     '#[test] fn added() {}' | save crates/crate-0009/tests/added.rs
     let added = units generated $dir
@@ -131,7 +141,9 @@ def dynamic-registry [dir: path] {
     rm baseline.lock
     project enable-dynamic
     let start = units generated $copy
-    assert ($start.paths == $expected.paths) 'dynamic registry units differ from locked units'
+    let shared = {|snapshot| $snapshot.paths | reject checks.treefmt }
+    assert ((do $shared $start) == (do $shared $expected)) 'dynamic registry units or checks differ from locked ones'
+    let package = nix eval --raw .#crate-0009.drvPath
     let release = open --raw $start.dependencies.release | from json
     let test = open --raw $start.dependencies.test | from json
     assert ('memchr@2.8.4 lib' in $release.release and 'test' not-in $release) 'expected only release dependencies'
@@ -140,11 +152,12 @@ def dynamic-registry [dir: path] {
     "\n" | save -a helper/src/lib.rs
     let changed = units generated $copy
     assert ($start.dependencies == $changed.dependencies) 'path dependency edit invalidated registry units'
-    cache check 'dynamic path dependency' $start $changed helper
+    assert ($package == (nix eval --raw .#crate-0009.drvPath)) 'dev dependency edit invalidated a release package'
+    cache check 'dynamic path dependency' $start $changed helper --checks [clippy clippy-dependencies doc doc-dependencies treefmt]
     "\n" | save -a crates/crate-0007/build.rs
     let script = units generated $copy
     assert ($changed.dependencies == $script.dependencies) 'build script edit invalidated registry units'
-    cache check 'dynamic build script' $changed $script crate-0007
+    cache check 'dynamic build script' $changed $script crate-0007 --checks $code
 }
 
 def test [baseline: path, tmp: path, --dynamic] {
@@ -155,27 +168,36 @@ def test [baseline: path, tmp: path, --dynamic] {
     assert (($users | where { 'crate-0003 lib' in ($in.entry.deps? | default []) } | length) > 2) 'expected a shared dependency'
     'unrelated' | save NOTES
     cache check 'unrelated workspace file' $original (cache snapshot)
+    let everything = $original.graph.dirs | columns
+    cache check 'nextest config' $original (cache add-text .config/nextest.toml "[profile.default]\n") --checks [treefmt]
+    cache check 'clippy config' $original (cache add-text clippy.toml "msrv = \"1.85\"\n") --checks [clippy treefmt]
+    cache check 'cargo alias' $original (cache add-text .cargo/config.toml "\n[alias]\nprobe = \"check\"\n") --checks $dependencies
+    cache check 'cargo flags' $original (cache add-text .cargo/config.toml "\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cfg\", \"probe\"]\n") ...$everything --checks $dependencies
+    cache check 'crate readme' $original (cache add-text crates/crate-0009/README.md 'notes') crate-0009 --checks [clippy doc]
+    cache check 'crate license' $original (cache add-text crates/crate-0009/LICENSE 'terms') crate-0009 --checks [clippy deny doc]
+    cache check 'new module' $original (cache add-text crates/crate-0009/src/extra.rs '') crate-0009 --checks $code
+    cache check 'crate metadata' $original (cache add-text crates/crate-0009/Cargo.toml "\n[package.metadata.probe]\nkey = 1\n") crate-0009 --checks $manifests
     let root = open --raw Cargo.toml
     $root | str replace '[workspace.dependencies]' "[workspace.dependencies]\nunused = \"1.0.0\"" | save -f Cargo.toml
-    cache check 'unrelated workspace dependency' $original (cache snapshot)
+    cache check 'unrelated workspace dependency' $original (cache snapshot) --checks $manifests
     $root | str replace "\n[workspace.lints.rust]\n" "\n[workspace.lints.rust]\nunused_labels = \"warn\"\n" | save -f Cargo.toml
-    cache check 'workspace lint' $original (cache snapshot) ...($original.graph.dirs | columns)
+    cache check 'workspace lint' $original (cache snapshot) ...$everything --checks $manifests
     $root | save -f Cargo.toml
     for member in [crate-0009 crate-0003] {
-        cache check $"edit ($member)" $original (cache edit $"crates/($member)/src/lib.rs") $member
+        cache check $"edit ($member)" $original (cache edit $"crates/($member)/src/lib.rs") $member --checks $code
     }
-    cache check 'build script' $original (cache edit crates/crate-0007/build.rs) crate-0007
+    cache check 'build script' $original (cache edit crates/crate-0007/build.rs) crate-0007 --checks $code
     let integration = cache edit crates/crate-0003/tests/report.rs
-    cache check 'integration test' $original $integration 'crate-0003 test:report test' --also-allowed [crate-0003]
+    cache check 'integration test' $original $integration 'crate-0003 test:report test' --also-allowed [crate-0003] --checks $code
     let binary = cache edit crates/crate-0009/src/bin/crate-0009-b0.rs
-    cache check 'binary' $original $binary 'crate-0009 bin:crate-0009-b0' 'crate-0009 bin:crate-0009-b0 test' --also-allowed [crate-0009]
+    cache check 'binary' $original $binary 'crate-0009 bin:crate-0009-b0' 'crate-0009 bin:crate-0009-b0 test' --also-allowed [crate-0009] --checks $code
     tools $baseline $tmp $original
 
     let manifest = 'crates/crate-0003/Cargo.toml'
     let src = open --raw $manifest
     $src | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
     project relock
-    cache check 'dependency version' $original (cache snapshot) crate-0003
+    cache check 'dependency version' $original (cache snapshot) crate-0003 --checks $dependencies
     $src | save -f $manifest
     project relock
 
@@ -196,7 +218,7 @@ helper = { path = "../../helper" }
     'pub const VALUE: u32 = 1;' | save -f helper/src/lib.rs
     let after = cache snapshot
     assert ($before.paths.test != $after.paths.test and $before.paths.release == $after.paths.release) "expected a test-only change"
-    cache check 'test-only dependency' $before $after helper
+    cache check 'test-only dependency' $before $after helper --checks [clippy clippy-dependencies doc doc-dependencies treefmt]
     registry
     if $dynamic { dynamic-registry $tmp }
 }
