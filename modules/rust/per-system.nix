@@ -125,7 +125,8 @@
       dontFixup = true;
       strictDeps = true;
       nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
-      inherit (inputs) buildInputs env;
+      inherit (inputs) buildInputs;
+      env = {CARGO_NET_OFFLINE = "true";} // inputs.env;
       passAsFile = ["unit"];
       buildPhase = ''
         runHook preBuild
