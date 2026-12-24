@@ -1,6 +1,31 @@
+# Runs the workspace's tests in a VM under different thread schedules, to find
+# bugs that depend on timing, such as races and deadlocks.
+#
+# A schedule is one run of all of a crate's tests. The first schedule is an
+# ordinary run. In the others the VM switches between threads at different
+# points, picked from a seed that is new each time the command runs. The seed is
+# printed.
+#
+# A schedule fails if:
+#   exit-zero   a test fails, or the tests run for over 30 minutes
+#   no-crash    a process dies from a signal such as SIGSEGV, even if the tests
+#               pass
+#   no-orphans  a child process is still running when the tests end
+#   sdk         an always! or unreachable! from the Rewind SDK fails
+#
+# For each failing crate it prints the test log, the step and property that
+# failed, and a replay command that repeats that schedule exactly. The other
+# crates still run. A sometimes! from the Rewind SDK that was never true prints a
+# warning and doesn't fail.
+#
+# The tests get the same programs and environment variables as in `nix flake
+# check`. It needs KVM, and the first run builds the VM's kernel.
+#
+# Exit status: 0 if every schedule passed, 1 if one failed, 2 for invalid
+# arguments.
 def main [
-    --crate: string
-    --schedules: int
+    --crate: string # Only this crate, instead of every crate with fuzzing enabled.
+    --schedules: int # Required. Thread schedules to run per crate.
 ] {
     if $schedules == null {
         print -e "Pass --schedules <count>, the number of thread schedules to run per crate. More schedules catch rarer bugs but take longer."
