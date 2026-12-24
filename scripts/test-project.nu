@@ -11,6 +11,9 @@ def outcomes [drvs: list<string>]: nothing -> table<drv: string, status: string>
     }
     let result = build ($drvs | each { $in + "^*" })
     $result.failed | each { print --stderr $"($in.drv): ($in.reason)" } | ignore
+    if not $result.ok and ($result.failed | is-empty) {
+        print --stderr $"nix build failed without naming a derivation:\n($result.log | lines | last 40 | str join "\n")"
+    }
     $drvs | each {|drv|
         let built = $result.ok or (nix path-info ($drv + "^*") | complete).exit_code == 0
         {drv: $drv status: (if $built { "ok" } else { "failed" })}
