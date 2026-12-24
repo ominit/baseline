@@ -22,6 +22,10 @@ struct Args {
     #[arg(long, requires = "sources", conflicts_with = "files")]
     plan: bool,
 
+    /// A workspace member whose tests are built with the release profile, planned as `perf`.
+    #[arg(long, value_name = "CRATE")]
+    perf: Vec<String>,
+
     /// Prints the directory of a package in a git checkout.
     #[arg(long, num_args = 2, value_names = ["NAME", "CHECKOUT"], conflicts_with_all = ["files", "plan"])]
     find_package: Option<Vec<String>>,
@@ -41,7 +45,7 @@ fn main() -> io::Result<()> {
     if args.plan {
         println!(
             "{}",
-            lock::plan(&std::env::current_dir()?, sources.as_ref())?
+            lock::plan(&std::env::current_dir()?, sources.as_ref(), &args.perf)?
         );
         return Ok(());
     }
@@ -62,7 +66,7 @@ fn main() -> io::Result<()> {
         })
         .collect();
     for root in roots {
-        match lock::update(root, sources.as_ref())? {
+        match lock::update(root, sources.as_ref(), &args.perf)? {
             lock::Outcome::Unchanged => {}
             lock::Outcome::Written => println!("wrote {}", root.join(lock::FILE).display()),
         }

@@ -121,6 +121,25 @@ rewind_sdk::always!(delivered + discarded == produced, "all-messages-accounted-f
 
 A false `always!` or a call to `rewind_sdk::unreachable!` fails the schedule. If `sometimes!` runs but never sees a true condition across all schedules, baseline warns that the test missed the case you wanted to exercise. The warning doesn't fail the run.
 
+### Performance tests
+
+Put performance tests in a crate of their own and turn on `perf` for it:
+
+```nix
+baseline.rust.tests.my-perf.perf = true;
+```
+
+They are ordinary `#[test]` functions. baseline builds that crate's tests with the release profile, and `nix flake check` runs them once like any other test. To see whether a change made them faster or slower, compare your working copy with another git revision:
+
+```sh
+nix run .#perf -- --against main
+nix run .#perf -- --against HEAD resize_long_chat
+```
+
+It alternates between the two builds and prints the median time and peak memory of each test, with a change only called faster or slower when it's bigger than the noise. Both builds come from Nix, so crates that didn't change aren't rebuilt.
+
+The release profile leaves out `debug_assert!` and overflow checks, so keep other tests out of that crate.
+
 ## How Rust builds work
 
 Cargo splits a build into units. For example, compiling a build script and running it are separate units.
@@ -129,7 +148,7 @@ baseline gives each unit its own Nix derivation. If `cli` and `server` both depe
 
 ### Planning the build
 
-`baseline-lock` asks Cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run`. By default it writes the graphs to `baseline.lock` so Nix can read them during evaluation. The lock records each unit's profile, features and dependencies, along with hashes for Git checkouts.
+`baseline-lock` asks Cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run`. If there are performance tests, it also asks for the graph of `cargo test --release --no-run` for their crates. By default it writes the graphs to `baseline.lock` so Nix can read them during evaluation. The lock records each unit's profile, features and dependencies, along with hashes for Git checkouts.
 
 Alternatively, let Nix generate the plan at build time:
 

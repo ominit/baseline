@@ -31,6 +31,7 @@
     builder = serialize unitInputs.builder;
     config = serialize unitInputs.config;
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
+    inherit (unitInputs) perf;
     checkouts = lib.mapAttrs (_: serialize) checkouts;
   };
   environment = {
@@ -51,7 +52,7 @@
     localPaths = paths;
   };
   graphs =
-    lib.genAttrs ["release" "test"] (profile: let
+    lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf") (profile: let
       inputs = environment // {inherit profile;};
       generate = name: extra:
         pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
@@ -110,10 +111,14 @@
   in
     lib.nameValuePair name {
       build = (package name version) // {inherit version;};
-      testBinaries = select "test" "${name}-tests-${version}" ["tests" name];
+      testBinaries = select (
+        if builtins.elem name unitInputs.perf
+        then "perf"
+        else "test"
+      ) "${name}-tests-${version}" ["tests" name];
     };
-in {
-  members = lib.listToAttrs (map member memberPaths);
-  release.log = select "release" "baseline-release.log" ["logs" "release"];
-  test.log = select "test" "baseline-test.log" ["logs" "test"];
-}
+in
+  lib.mapAttrs (profile: _: {log = select profile "baseline-${profile}.log" ["logs" profile];}) graphs
+  // {
+    members = lib.listToAttrs (map member memberPaths);
+  }

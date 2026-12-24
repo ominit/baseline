@@ -41,7 +41,7 @@ in {
           type = lib.types.lazyAttrsOf lib.types.package;
           readOnly = true;
           internal = true;
-          description = "The commands of the release and test builds of the workspace, as cargo runs them in cargo/release.log and cargo/test.log, and as baseline runs them in release and test.";
+          description = "The commands of the release and test builds of the workspace, as cargo runs them in cargo/release.log and cargo/test.log, and as baseline runs them in release and test. With performance tests, also cargo/perf.log and perf.";
         };
 
         rust = {
@@ -103,7 +103,7 @@ in {
           };
 
           tests = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.submodule {
+            type = lib.types.attrsOf (lib.types.submodule ({config, ...}: {
               options = {
                 inputs = lib.mkOption {
                   type = lib.types.listOf lib.types.package;
@@ -117,12 +117,18 @@ in {
                 };
                 fuzz = lib.mkOption {
                   type = lib.types.bool;
-                  default = true;
+                  default = !config.perf;
+                  defaultText = lib.literalExpression "!config.perf";
                   description = "Whether `nix run .#fuzz` includes the crate when run without --crate.";
+                };
+                perf = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Whether the crate holds performance tests, which are built with the release profile and timed by `nix run .#perf`.";
                 };
                 vm = lib.mkEnableOption "running the tests as an unprivileged user in a NixOS VM, for tests the build sandbox can't run";
               };
-            });
+            }));
             default = {};
             description = "Test settings by crate name.";
           };

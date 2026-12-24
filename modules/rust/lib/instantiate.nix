@@ -38,6 +38,7 @@ let
     builder = restore params.builder;
     config = restore params.config;
     patches = lib.mapAttrs (_: restore) params.patches;
+    inherit (params) perf;
     git.checkouts = lib.mapAttrs (_: restore) params.checkouts;
     data = lib.importJSON (builtins.getEnv "plan");
     locked = (lib.importTOML (builtins.getEnv "lockFile")).package;
@@ -45,6 +46,12 @@ let
   };
   paths = lib.mapAttrs (_: drv: drv.drvPath);
   member = builtins.getEnv "member";
+  built =
+    if release
+    then units.members
+    else if profile == "perf"
+    then lib.getAttrs params.perf units.members
+    else removeAttrs units.members params.perf;
 in
   if dependencies == ""
   then {
@@ -68,6 +75,6 @@ in
         if release
         then pkg.build.drvPath
         else pkg.testBinaries.drvPath)
-      units.members;
+      built;
     logs.${profile} = units.${profile}.log.drvPath;
   }

@@ -7,7 +7,7 @@ def fixture [dir: path] {
     let baseline = project snapshot $env.PWD
     let sdk = nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.rewind.outPath' | path join sdk rust
     cargo build --release --quiet --package baseline-gen
-    project generate ($env.PWD | path join target release) $baseline $dir 0 2 --dynamic
+    project generate ($env.PWD | path join target release) $baseline $dir 0 3 --dynamic
     cd $dir
     cp -r $sdk sdk
     chmod -R u+w sdk
@@ -30,7 +30,8 @@ fn silent_failures() {
 }
 '# | save crates/crate-0000/tests/properties.rs
     open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
-            baseline.rust.tests.crate-0001.fuzz = false;' | save -f flake.nix
+            baseline.rust.tests.crate-0001.fuzz = false;
+            baseline.rust.tests.crate-0002.perf = true;' | save -f flake.nix
     project relock
 }
 
@@ -38,7 +39,9 @@ def test [dir: path] {
     let r = nix run $"path:($dir)#fuzz" -- --schedules 1 | complete
     assert ($r.exit_code == 1) $r.stderr
     assert ($r.stdout | str contains 'silent_failures ... ok') $r.stdout
-    assert (not ($r.stdout | str contains 'Fuzzing crate-0001')) $r.stdout
+    for excluded in [crate-0001 crate-0002] {
+        assert (not ($r.stdout | str contains $"Fuzzing ($excluded)")) $r.stdout
+    }
     for violation in ['no-crash:' 'no-orphans:' 'sdk: always "invalid-balance" failed'] {
         assert ($r.stderr | str contains $violation) $r.stderr
     }

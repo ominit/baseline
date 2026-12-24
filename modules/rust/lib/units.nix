@@ -11,6 +11,7 @@
   git,
   stale,
   patches,
+  perf,
   cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
@@ -98,7 +99,7 @@
     };
 
   packageKeys = profile: map packageOf (builtins.attrNames data.${profile}.units);
-  sources = lib.genAttrs (packageKeys "release" ++ packageKeys "test") source;
+  sources = lib.genAttrs (lib.concatMap packageKeys (["release" "test"] ++ lib.optional (perf != []) "perf")) source;
   stores = (lib.mapAttrs (_: value: value.store) sources) // cached.stores or {};
 
   reachable = deps: roots:
@@ -173,8 +174,8 @@
       ''
       // {byKey = units;};
   };
-  release = graph "release";
-  test = graph "test";
+  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (perf != []) "perf") graph;
+  inherit (graphs) release;
 
   rootsOf = graph: package: builtins.filter (key: packageOf key == package) data.${graph}.roots;
   memberPackages = lib.unique (map packageOf (data.release.roots ++ data.test.roots));
@@ -191,7 +192,17 @@
   member = package: let
     name = nameOf package;
     releaseRoots = rootsOf "release" package;
-    testRoots = rootsOf "test" package;
+    testProfile =
+      if builtins.elem name perf
+      then "perf"
+      else "test";
+    test = graphs.${testProfile};
+    testRoots = let
+      roots = rootsOf testProfile package;
+    in
+      if roots == []
+      then stale "no plan for the tests of ${name}"
+      else roots;
     releaseSources = map (key: stores.${packageOf key}) (closure "release" releaseRoots);
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
   in {
@@ -247,8 +258,9 @@
         done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
       '';
   };
-in {
-  inherit release test;
-  externalStores = lib.genAttrs (builtins.filter externalPackage (packageKeys "release")) (key: stores.${key});
-  members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
-}
+in
+  graphs
+  // {
+    externalStores = lib.genAttrs (builtins.filter externalPackage (packageKeys "release")) (key: stores.${key});
+    members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
+  }

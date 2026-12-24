@@ -5,6 +5,7 @@
   rustToolchain,
   lockSources,
   planner,
+  perf,
 }:
 pkgs.runCommand "baseline-plan.json" {
   nativeBuildInputs = [rustToolchain];
@@ -12,5 +13,5 @@ pkgs.runCommand "baseline-plan.json" {
 } ''
   export HOME=$TMPDIR
   cd ${source}
-  ${lib.getExe planner} --plan > "$out"
+  ${lib.getExe planner} --plan ${lib.cli.toCommandLineShellGNU {} {inherit perf;}} > "$out"
 ''

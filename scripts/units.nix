@@ -38,6 +38,7 @@
 in
   unitLogs
   // {
+    profiles = builtins.attrNames (removeAttrs unitLogs ["cargo"]);
     usesLock = !(outputs.debug.baseline.rust.dynamicDerivations.enable or false);
     drvs = {
       release = paths unitLogs.release.byKey;
