@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::Stdio;
+
+use serde_json::{Value, json};
 
 use crate::cfg::Cfg;
 use crate::config::Config;
@@ -16,6 +20,8 @@ pub struct Host {
     pub nightly: bool,
     pub cfgs: Vec<Cfg>,
     pub rustflags: Vec<String>,
+    /// The directory of the standard library that dynamically linked executables load.
+    pub target_libdir: String,
     /// The variables of `[env]` in the cargo config that processes get.
     pub env: BTreeMap<String, String>,
 }
@@ -27,49 +33,70 @@ fn rustc(args: &[&str], config_env: &BTreeMap<String, String>) -> io::Result<Str
     String::from_utf8(output.stdout).map_err(|error| invalid(format!("rustc printed {error}")))
 }
 
-fn cfgs(rustflags: &[String], config_env: &BTreeMap<String, String>) -> io::Result<Vec<Cfg>> {
+fn cfgs(rustflags: &[String], config_env: &BTreeMap<String, String>) -> io::Result<String> {
     let mut args = vec!["--print", "cfg"];
     args.extend(rustflags.iter().map(String::as_str));
-    rustc(&args, config_env)?
+    rustc(&args, config_env)
+}
+
+fn parse_cfgs(printed: &str) -> io::Result<Vec<Cfg>> {
+    printed.lines().map(Cfg::parse_line).collect()
+}
+
+fn config_env(config: &Config) -> BTreeMap<String, String> {
+    config.env(|name| env::var_os(name).is_some())
+}
+
+/// Asks rustc about the platform once, for every unit that's built in the same environment.
+pub fn describe(config: &Config) -> io::Result<Value> {
+    let env = config_env(config);
+    let version = rustc(&["-vV"], &env)?;
+    let nightly = version.lines().any(|line| {
+        line.strip_prefix("release: ")
+            .is_some_and(|release| release.ends_with("-nightly") || release.ends_with("-dev"))
+    });
+    let triple = version
         .lines()
-        .map(Cfg::parse_line)
-        .collect()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or_else(|| invalid("rustc -vV printed no host".to_owned()))?;
+    let base = cfgs(&[], &env)?;
+    let rustflags = config.rustflags(triple, &parse_cfgs(&base)?)?;
+    let cfgs = if rustflags.is_empty() {
+        base
+    } else {
+        cfgs(&rustflags, &env)?
+    };
+    let target_libdir = rustc(&["--print", "target-libdir"], &env)?;
+    Ok(json!({
+        "triple": triple,
+        "nightly": nightly,
+        "cfgs": cfgs,
+        "rustflags": rustflags,
+        "targetLibdir": target_libdir.trim_end(),
+    }))
 }
 
 impl Host {
-    pub fn read(config: &Config) -> io::Result<Self> {
-        let env = config.env(|name| env::var_os(name).is_some());
-        let version = rustc(&["-vV"], &env)?;
-        let nightly = version.lines().any(|line| {
-            line.strip_prefix("release: ")
-                .is_some_and(|release| release.ends_with("-nightly") || release.ends_with("-dev"))
-        });
-        let triple = version
-            .lines()
-            .find_map(|line| line.strip_prefix("host: "))
-            .map(str::to_owned)
-            .ok_or_else(|| invalid("rustc -vV printed no host".to_owned()))?;
-        let base = cfgs(&[], &env)?;
-        let rustflags = config.rustflags(&triple, &base)?;
-        let cfgs = if rustflags.is_empty() {
-            base
-        } else {
-            cfgs(&rustflags, &env)?
+    /// Reads what `describe` found out.
+    pub fn read(path: &Path, config: &Config) -> io::Result<Self> {
+        let error = |message: String| invalid(format!("{}: {message}", path.display()));
+        let host: Value = serde_json::from_str(&fs::read_to_string(path)?)
+            .map_err(|parse| error(parse.to_string()))?;
+        let string = |field: &str| {
+            host[field]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| error(format!("no {field}")))
         };
         Ok(Host {
-            triple,
-            nightly,
-            cfgs,
-            rustflags,
-            env,
+            triple: string("triple")?,
+            nightly: host["nightly"] == true,
+            cfgs: parse_cfgs(&string("cfgs")?)?,
+            rustflags: serde_json::from_value(host["rustflags"].clone())
+                .map_err(|parse| error(parse.to_string()))?,
+            target_libdir: string("targetLibdir")?,
+            env: config_env(config),
         })
-    }
-
-    /// The directory of the standard library that dynamically linked executables load.
-    pub fn target_libdir(&self) -> io::Result<String> {
-        Ok(rustc(&["--print", "target-libdir"], &self.env)?
-            .trim_end()
-            .to_owned())
     }
 }
 

@@ -10,7 +10,6 @@ use std::process::Stdio;
 
 use crate::cfg::Cfg;
 use crate::compile::debuginfo;
-use crate::config::Config;
 use crate::host::{self, Host};
 use crate::info::{self, Dep};
 use crate::invalid;
@@ -57,9 +56,7 @@ fn cfg_env(cfgs: &[Cfg], features: &[String], debug_assertions: bool) -> BTreeMa
 }
 
 /// Runs a package's build script, with the environment cargo gives it.
-pub fn run(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(&unit.config)?;
-    let host = Host::read(&config)?;
+pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     let deps = Dep::read(&unit.deps)?;
     let script = deps
         .iter()

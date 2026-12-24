@@ -102,7 +102,11 @@
         --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
-  template = import ./lib/unit-template.nix {inherit lib stdenv rustToolchain builder;};
+  cargoConfig = import ./lib/cargo-config.nix {inherit lib root;};
+  template = import ./lib/unit-template.nix {
+    inherit lib stdenv rustToolchain builder;
+    config = cargoConfig;
+  };
   unitInputs = {
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
     templates = {
@@ -111,7 +115,7 @@
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;
-    config = import ./lib/cargo-config.nix {inherit lib root;};
+    config = cargoConfig;
     patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
   };
   units =

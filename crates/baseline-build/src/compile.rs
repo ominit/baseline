@@ -153,7 +153,7 @@ fn test_env(
     runs: &[&Dep],
     compiled: &[&Dep],
     native_dirs: Vec<String>,
-) -> io::Result<BTreeMap<String, String>> {
+) -> BTreeMap<String, String> {
     let mut process = Process::new("", unit.dir.clone());
     let mut search_path = native_dirs;
     search_path.extend(
@@ -162,7 +162,7 @@ fn test_env(
             .filter(|dep| dep.pairs("files").iter().any(|(kind, _)| *kind == "dylib"))
             .map(|dep| dep.out.to_string_lossy().into_owned()),
     );
-    search_path.push(host.target_libdir()?);
+    search_path.push(host.target_libdir.clone());
     process.env(host::DYLIB_PATH, search_path.join(":"));
     for run in runs {
         for (name, value) in run.pairs("env") {
@@ -171,7 +171,7 @@ fn test_env(
     }
     host::package_env(&mut process, unit);
     process.env_defaults(&host.env);
-    Ok(process.env)
+    process.env
 }
 
 /// The units a unit depends on that are compiled, and the build script runs of its own package.
@@ -369,9 +369,7 @@ fn input(unit: &Unit, target: &Target) -> io::Result<(PathBuf, PathBuf)> {
 }
 
 /// Compiles a unit with rustc, passing what cargo passes.
-pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(&unit.config)?;
-    let host = Host::read(&config)?;
+pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Result<()> {
     let target = unit.target()?;
     let deps = Dep::read(&unit.deps)?;
     let test = unit.mode == Mode::Test;
@@ -551,7 +549,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
         );
     }
     let env = if test {
-        test_env(unit, &host, &runs, &compiled, native_dirs)?
+        test_env(unit, host, &runs, &compiled, native_dirs)
     } else {
         BTreeMap::new()
     };
@@ -578,9 +576,7 @@ pub fn compile(unit: &Unit, out: &Path) -> io::Result<()> {
 }
 
 /// Runs the doctests of a library with rustdoc, passing what cargo passes.
-pub fn doctest(unit: &Unit, out: &Path) -> io::Result<()> {
-    let config = Config::read(&unit.config)?;
-    let host = Host::read(&config)?;
+pub fn doctest(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     let target = unit.target()?;
     let deps = Dep::read(&unit.deps)?;
     let (compiled, runs) = split(unit, &deps);
@@ -598,7 +594,7 @@ pub fn doctest(unit: &Unit, out: &Path) -> io::Result<()> {
 
     let mut rustdoc = Process::new("rustdoc", cwd);
     let internal = internal_dirs(&library_paths);
-    for (name, value) in test_env(unit, &host, &runs, &compiled, internal)? {
+    for (name, value) in test_env(unit, host, &runs, &compiled, internal) {
         rustdoc.env(name, value);
     }
     rustdoc.env("CARGO_CRATE_NAME", &crate_name);
