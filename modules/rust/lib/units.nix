@@ -2,6 +2,7 @@
   lib,
   pkgs,
   localSource,
+  registrySource,
   templates,
   builder,
   config,
@@ -26,28 +27,6 @@
   externalPackage = package: lib.hasInfix "@" package && !lib.hasPrefix "path#" package;
   # The name in a package key: `name`, `name@version` or `source#name@version`.
   nameOf = package: builtins.elemAt (builtins.match "(.*#)?([^@#]*)(@.*)?" package) 1;
-
-  unpackPath = lib.makeBinPath [pkgs.coreutils pkgs.gnutar pkgs.gzip];
-  registrySource = package: let
-    tarball = pkgs.fetchurl {
-      name = "crate-${package.name}-${package.version}.tar.gz";
-      url = "https://static.crates.io/crates/${package.name}/${package.version}/download";
-      sha256 = package.checksum;
-    };
-  in
-    derivation {
-      name = "${package.name}-${package.version}";
-      inherit (pkgs.stdenv.buildPlatform) system;
-      builder = pkgs.runtimeShell;
-      PATH = unpackPath;
-      args = [
-        "-ec"
-        ''
-          mkdir "$out"
-          tar xf ${tarball} -C "$out" --strip-components=1
-        ''
-      ];
-    };
 
   fetch = key: let
     prefixed = builtins.match "(.*)#([^#]*)" key;
@@ -80,12 +59,6 @@
       root = src;
       store = src;
     }
-    else if package.source == "registry+https://github.com/rust-lang/crates.io-index"
-    then rec {
-      dir = "${registrySource package}";
-      root = null;
-      store = dir;
-    }
     else if lib.hasPrefix "git+" package.source
     then let
       checkout = git.checkouts.${package.source} or (stale "no hash for ${package.source}");
@@ -97,7 +70,11 @@
       root = null;
       store = "${checkout}";
     }
-    else throw "baseline: ${key} comes from ${package.source}, which baseline can't fetch";
+    else rec {
+      dir = "${registrySource package}";
+      root = null;
+      store = dir;
+    };
 
   source = key: let
     fetched = fetch key;

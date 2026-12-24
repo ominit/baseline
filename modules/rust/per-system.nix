@@ -32,14 +32,16 @@
   stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
   git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
 
-  vendored = pkgs.rustPlatform.importCargoLock {
+  registrySource = import ./lib/registry-source.nix {inherit lib pkgs;};
+  cargoDeps = import ./lib/cargo-vendor.nix {
+    inherit lib pkgs cargoLock registrySource planner;
+    gitCrates = git.crates;
     lockFile = root + "/Cargo.lock";
-    inherit (git) outputHashes;
   };
 
   lockSources = pkgs.runCommand "baseline-lock-sources" {} ''
     mkdir "$out"
-    sed "s|^directory = .*|directory = \"${vendored}\"|" ${vendored}/.cargo/config.toml > "$out/config.toml"
+    ln -s ${cargoDeps}/.cargo/config.toml "$out/config.toml"
     cp ${pkgs.writeText "git.json" (builtins.toJSON (lib.mapAttrs (_: toString) git.checkouts))} "$out/git.json"
   '';
 
@@ -70,16 +72,10 @@
   };
 
   mkCargoCheck = import ./lib/cargo-check.nix {
-    inherit lib rustToolchain stdenv cargoSources;
+    inherit lib rustToolchain stdenv cargoSources cargoDeps;
     cargoArtifacts = import ./lib/cargo-artifacts.nix {
       inherit lib cargoSources;
       members = memberPaths;
-    };
-    cargoDeps = import ./lib/cargo-vendor.nix {
-      inherit lib pkgs vendored planner;
-      gitCrates = git.crates;
-      lockVersion = cargoLock.version or 2;
-      lockFile = root + "/Cargo.lock";
     };
   };
   runTests = import ./lib/run-tests.nix {inherit lib pkgs;};
@@ -131,7 +127,7 @@
     else
       import ./lib/units.nix (unitInputs
         // {
-          inherit lib pkgs data locked git stale;
+          inherit lib pkgs registrySource data locked git stale;
         });
 
   cargoCommands = mkCargoCheck {

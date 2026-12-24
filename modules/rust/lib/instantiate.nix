@@ -25,6 +25,7 @@ let
   });
   localSources = builtins.fromJSON (builtins.getEnv "localSources");
   units = import (builtins.getEnv "unitsFile") {
+    registrySource = import (builtins.getEnv "registrySourceFile") {inherit lib pkgs;};
     localSource = dir: restore localSources.${dir};
     cached = lib.optionalAttrs (dependencies != "") {
       ${profile} = load saved.${profile};

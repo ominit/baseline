@@ -24,7 +24,7 @@
         postPatch = ''
           diff -u ${cargoDeps}/Cargo.lock Cargo.lock
           mkdir -p .cargo
-          sed "s|^directory = .*|directory = \"${cargoDeps}\"|" ${cargoDeps}/.cargo/config.toml >> .cargo/config.toml
+          cat ${cargoDeps}/.cargo/config.toml >> .cargo/config.toml
         '';
         env = native.env or {} // env;
         buildPhase = ''

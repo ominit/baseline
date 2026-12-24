@@ -35,7 +35,6 @@
   packages = builtins.filter (package: lib.hasPrefix "git+" (package.source or "")) locked;
 in {
   inherit checkouts;
-  outputHashes = lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (hashes.${package.source} or (stale "no hash for ${package.source}"))) packages);
   crates =
     map (package: {
       inherit (package) name version source;

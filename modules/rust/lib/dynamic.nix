@@ -41,6 +41,7 @@
     lockFile = root + "/Cargo.lock";
     nixpkgsSrc = nixpkgs.outPath;
     unitsFile = ./units.nix;
+    registrySourceFile = ./registry-source.nix;
   };
   instantiate = "nix-instantiate --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
   paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;

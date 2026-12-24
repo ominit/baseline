@@ -1,19 +1,23 @@
 {
   lib,
   pkgs,
+  cargoLock,
   lockFile,
-  lockVersion,
-  vendored,
   gitCrates,
+  registrySource,
   planner,
 }: let
   toml = builtins.toJSON;
+  registryCrates = builtins.filter (package: package ? source && !lib.hasPrefix "git+" package.source) cargoLock.package;
 
+  # Cargo builds a git dependency inside a checkout of its whole repository, and some crates read
+  # files outside their own directory. Each git crate becomes a link into a copy of its checkout,
+  # so relative paths resolve like they do under cargo.
   repository = source: crates: let
     inherit (builtins.head crates) checkout;
     crateSources = pkgs.rustPlatform.importCargoLock {
       lockFileContents =
-        "version = ${toString lockVersion}\n"
+        "version = ${toString (cargoLock.version or 2)}\n"
         + lib.concatMapStrings (crate: ''
           [[package]]
           name = ${toml crate.name}
@@ -23,12 +27,11 @@
         crates;
       outputHashes = lib.listToAttrs (map (crate: lib.nameValuePair "${crate.name}-${crate.version}" crate.hash) crates);
     };
-    place = crate: let
-      entry = lib.escapeShellArg "${crate.name}-${crate.version}";
-    in ''
+    entry = crate: lib.escapeShellArg "${crate.name}-${crate.version}";
+    place = crate: ''
       dir=$(${lib.getExe planner} --find-package ${lib.escapeShellArg crate.name} ${checkout})
-      cp --remove-destination ${crateSources}/${entry}/{Cargo.toml,.cargo-checksum.json} "$out/checkout/$dir"
-      ln -s "$out/checkout/$dir" "$out/crates/"${entry}
+      cp --remove-destination ${crateSources}/${entry crate}/{Cargo.toml,.cargo-checksum.json} "$out/checkout/$dir"
+      ln -s "$out/checkout/$dir" "$out/crates/"${entry crate}
     '';
   in
     pkgs.runCommand "cargo-git-checkout" {} ''
@@ -36,21 +39,26 @@
       cp -r ${checkout} "$out/checkout"
       chmod -R u+w "$out/checkout"
       ${lib.concatMapStrings place crates}
+      cp ${crateSources}/${entry (builtins.head crates)}/.cargo-config "$out/config.toml"
     '';
   repositories = lib.mapAttrsToList repository (lib.groupBy (crate: crate.source) gitCrates);
 in
-  # Cargo builds a git dependency inside a checkout of its whole repository, and some crates read
-  # files outside their own directory. Each git crate becomes a link into a copy of its checkout,
-  # so relative paths resolve like they do under cargo.
-  if gitCrates == []
-  then vendored
-  else
-    pkgs.runCommand "cargo-vendor-dir" {passthru = {inherit lockFile;};} ''
-      cp -r ${vendored} "$out"
-      chmod u+w "$out"
-      for repository in ${toString repositories}; do
-        for crate in "$repository"/crates/*; do
-          ln -sfn "$(readlink "$crate")" "$out/$(basename "$crate")"
-        done
-      done
-    ''
+  pkgs.runCommand "cargo-vendor-dir" {} ''
+    mkdir -p "$out/.cargo"
+    ln -s ${lockFile} "$out/Cargo.lock"
+    cat > "$out/.cargo/config.toml" <<EOF
+    [source.crates-io]
+    replace-with = "vendored-sources"
+
+    [source.vendored-sources]
+    directory = "$out"
+    EOF
+    for crate in ${toString (map registrySource registryCrates)}; do
+      name=''${crate##*/}
+      ln -s "$crate" "$out/''${name:33}"
+    done
+    for repository in ${toString repositories}; do
+      cat "$repository/config.toml" >> "$out/.cargo/config.toml"
+      cp -P "$repository"/crates/* "$out"
+    done
+  ''
