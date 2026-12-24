@@ -14,7 +14,7 @@
   pinned = source: let
     tree = builtins.fetchGit (location source
       // {
-        allRefs = true;
+        shallow = true;
         submodules = true;
       });
   in
@@ -38,9 +38,9 @@ in {
   outputHashes = lib.listToAttrs (map (package: lib.nameValuePair "${package.name}-${package.version}" (hashes.${package.source} or (stale "no hash for ${package.source}"))) packages);
   crates =
     map (package: {
-      inherit (package) name version;
+      inherit (package) name version source;
       checkout = checkouts.${package.source} or (stale "no hash for ${package.source}");
-      rev = lib.last (lib.splitString "#" package.source);
+      hash = hashes.${package.source} or (stale "no hash for ${package.source}");
     })
     packages;
 }

@@ -27,7 +27,8 @@
     if dynamic
     then null
     else lib.importJSON (root + "/baseline.lock");
-  locked = (lib.importTOML (root + "/Cargo.lock")).package;
+  cargoLock = lib.importTOML (root + "/Cargo.lock");
+  locked = cargoLock.package;
   stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
   git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
 
@@ -77,6 +78,7 @@
     cargoDeps = import ./lib/cargo-vendor.nix {
       inherit lib pkgs vendored planner;
       gitCrates = git.crates;
+      lockVersion = cargoLock.version or 2;
       lockFile = root + "/Cargo.lock";
     };
   };
