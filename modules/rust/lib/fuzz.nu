@@ -1,7 +1,11 @@
 def main [
     --crate: string
-    --schedules: int = 8
+    --schedules: int
 ] {
+    if $schedules == null {
+        print -e "Pass --schedules <count>, the number of thread schedules to run per crate. More schedules catch rarer bugs but take longer."
+        exit 2
+    }
     if $schedules < 1 {
         print -e "--schedules must be positive"
         exit 2

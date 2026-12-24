@@ -97,14 +97,14 @@ The VM requires KVM. It runs the same test binaries as an unprivileged user with
 
 ### Fuzzing thread schedules
 
-On x86_64 Linux with KVM, `nix run .#fuzz` runs each member's tests under different thread schedules using [Rewind VM](https://rewindvm.dev/). It reuses the compiled test binaries and test settings, whether or not `vm` is enabled.
+On x86_64 Linux with KVM, the `fuzz` app runs each member's tests under different thread schedules using [Rewind VM](https://rewindvm.dev/). It reuses the compiled test binaries and test settings, whether or not `vm` is enabled.
 
 ```sh
-nix run .#fuzz
-nix run .#fuzz -- --crate cli --schedules 32
+nix run .#fuzz -- --schedules <count>
+nix run .#fuzz -- --schedules <count> --crate cli
 ```
 
-The default is eight schedules per crate. The count includes the unperturbed run, so `--schedules 2` runs the tests once normally and once with a different schedule. Each invocation picks a fresh seed.
+`--schedules` is required and sets how many schedules each crate gets. More schedules catch rarer bugs but take longer. The count includes the unperturbed run, so `--schedules 2` runs the tests once normally and once with a different schedule. Each invocation picks a fresh seed.
 
 A schedule fails if the test command fails, a process crashes or a child process is still running when the test command exits. The last two checks catch bugs even when the tests report success. baseline prints the test log, the property that failed and a replay command. It finishes the remaining crates before exiting with a nonzero status.
 
