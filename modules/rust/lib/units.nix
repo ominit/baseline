@@ -27,17 +27,27 @@
   # The name in a package key: `name`, `name@version` or `source#name@version`.
   nameOf = package: builtins.elemAt (builtins.match "(.*#)?([^@#]*)(@.*)?" package) 1;
 
+  unpackPath = lib.makeBinPath [pkgs.coreutils pkgs.gnutar pkgs.gzip];
   registrySource = package: let
     tarball = pkgs.fetchurl {
-      name = "${package.name}-${package.version}.tar.gz";
-      url = "https://static.crates.io/crates/${package.name}/${package.name}-${package.version}.crate";
+      name = "crate-${package.name}-${package.version}.tar.gz";
+      url = "https://static.crates.io/crates/${package.name}/${package.version}/download";
       sha256 = package.checksum;
     };
   in
-    pkgs.runCommand "${package.name}-${package.version}" {} ''
-      mkdir "$out"
-      tar xf ${tarball} -C "$out" --strip-components=1
-    '';
+    derivation {
+      name = "${package.name}-${package.version}";
+      inherit (pkgs.stdenv.buildPlatform) system;
+      builder = pkgs.runtimeShell;
+      PATH = unpackPath;
+      args = [
+        "-ec"
+        ''
+          mkdir "$out"
+          tar xf ${tarball} -C "$out" --strip-components=1
+        ''
+      ];
+    };
 
   fetch = key: let
     prefixed = builtins.match "(.*)#([^#]*)" key;

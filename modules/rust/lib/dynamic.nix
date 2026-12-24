@@ -35,7 +35,7 @@
   };
   environment = {
     requiredSystemFeatures = ["recursive-nix"];
-    nativeBuildInputs = [pkgs.nix];
+    nativeBuildInputs = [pkgs.nix.nix-cli];
     passAsFile = ["parameters"];
     inherit parameters plan;
     lockFile = root + "/Cargo.lock";
