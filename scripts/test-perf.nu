@@ -4,7 +4,11 @@ use std assert
 use project.nu
 use units.nu
 
+const readme = path self ../README.md
+
 const work = 'use std::hint::black_box;
+use std::thread;
+use std::time::Duration;
 
 fn spin(rounds: u64) {
     assert_ne!((0..rounds).fold(1u64, |sum, value| black_box(sum.wrapping_mul(31) ^ value)), 0);
@@ -18,8 +22,38 @@ fn steady() {
 
 #[test]
 fn changing() {
-    spin(ROUNDS);
+    const BYTES: usize = if NEW { 10_000_000 } else { 40_000_000 };
+    spin(if NEW { 20_000_000 } else { 60_000_000 });
     assert_eq!(black_box(vec![1u8; BYTES]).iter().map(|byte| u64::from(*byte)).sum::<u64>(), BYTES as u64);
+}
+
+#[test]
+fn setup() {
+    if NEW {
+        thread::sleep(Duration::from_millis(60));
+        black_box(vec![1u8; 20_000_000]);
+    }
+    section(|| thread::sleep(Duration::from_millis(15)));
+}
+
+#[test]
+fn workers() {
+    let work = || thread::spawn(|| spin(12_000_000)).join().unwrap();
+    section(work);
+    if NEW {
+        section(work);
+    }
+}
+
+#[test]
+fn one_side() {
+    let work = || thread::sleep(Duration::from_millis(10));
+    if NEW {
+        thread::sleep(Duration::from_millis(50));
+        section(work);
+    } else {
+        work();
+    }
 }
 
 #[test]
@@ -50,8 +84,14 @@ crate-0000 = { path = "../crate-0000" }
     project relock
 }
 
-def write-tests [rounds: int, bytes: int, extra: string = ""] {
-    $work + $"const ROUNDS: u64 = ($rounds);\nconst BYTES: usize = ($bytes);\n($extra)" | save -f crates/speed/tests/speed.rs
+def write-tests [--new, --broken] {
+    let section = open --raw $readme | parse -r '(?s)```rust\n(fn section<.*?)```' | first | get capture0
+    let added = if $broken {
+        '#[test] fn added() { section(|| panic!("broken test")); }'
+    } else if $new {
+        '#[test] fn added() {}'
+    } else { "" }
+    $work + $section + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
 }
 
 def --wrapped perf [...args: string]: nothing -> record {
@@ -60,13 +100,18 @@ def --wrapped perf [...args: string]: nothing -> record {
     $result
 }
 
+def results [output: string, name: string]: nothing -> string {
+    let block = $output | lines | skip until { $in starts-with $"  ($name) " }
+    $block | first | append ($block | skip 1 | take while { $in starts-with "    " }) | str join "\n"
+}
+
 def test [compare: path, --dynamic] {
     git init --quiet
     commit 'Without performance tests'
     let plain = git rev-parse HEAD | str trim
 
     add-crate
-    write-tests 60_000_000 40_000_000
+    write-tests
     open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
             baseline.rust.tests.speed.perf = true;' | save -f flake.nix
     if not $dynamic {
@@ -93,27 +138,44 @@ def test [compare: path, --dynamic] {
     let result = perf --against HEAD absent
     assert ($result.exit_code == 2 and ($result.stderr | str contains "No performance test has 'absent'")) $result.stderr
 
-    write-tests 20_000_000 10_000_000 "#[test]\nfn added() {}\n"
+    write-tests --new
     let result = perf --against HEAD
     assert ($result.exit_code == 0) $result.stderr
     let lines = $result.stdout | lines
-    let changing = $lines | where { $in starts-with '  changing' } | first
-    assert (($changing | str contains 'faster') and ($changing | str contains 'less')) $changing
-    let steady = $lines | where { $in starts-with '  steady' } | first
-    assert ($steady | str contains 'memory') $steady
+    let changing = results $result.stdout changing
+    assert ($changing =~ 'wall time.*faster' and $changing =~ 'memory.*less') $changing
+    let steady = results $result.stdout steady
+    assert ($steady =~ 'whole test' and $steady =~ 'CPU time' and $steady =~ 'memory') $steady
+
+    let setup = results $result.stdout setup
+    assert ($setup =~ 'setup \(sections\)' and $setup =~ 'wall time.*no clear change') $setup
+    assert ($setup =~ 'memory.*more') $setup
+    let workers = results $result.stdout workers
+    assert ($workers =~ 'wall time.*slower' and $workers =~ 'CPU time.*more') $workers
+    assert ($workers =~ 'CPU time +[0-9.]+ ms') $workers
+    if $result.stderr !~ 'Omitting instructions' {
+        assert ($workers =~ 'instructions.*more') $workers
+        let counts = $workers | parse -r 'instructions +(.+?) -> (.+?) ' | first | values | str replace -ar '\D' '' | into int
+        let ratio = $counts.1 / $counts.0
+        assert ($counts.0 > 12_000_000 and $ratio > 1.9 and $ratio < 2.1) $workers
+    }
+    let one_side = results $result.stdout one_side
+    assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*slower') $one_side
+    assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
     assert ("  added isn't in HEAD, not compared" in $lines) $result.stdout
     assert (not ($result.stdout | str contains 'ignored')) $result.stdout
     commit 'Speed up'
 
-    write-tests 60_000_000 40_000_000
+    write-tests
     let result = perf --against HEAD changing
-    let changing = $result.stdout | lines | where { $in starts-with '  changing' } | first
-    assert (($changing | str contains 'slower') and ($changing | str contains 'more')) $changing
+    let changing = results $result.stdout changing
+    assert ($changing =~ 'wall time.*slower' and $changing =~ 'memory.*more') $changing
     assert (not ($result.stdout | str contains 'steady')) $result.stdout
 
-    write-tests 60_000_000 40_000_000 "#[test]\nfn added() { panic!(\"broken test\"); }\n"
+    write-tests --broken
     let result = perf --against HEAD added
     assert ($result.exit_code == 1 and ($result.stderr | str contains 'broken test')) $result.stderr
+    assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
 }
 
 # Adds performance tests to a generated workspace and checks what `nix run

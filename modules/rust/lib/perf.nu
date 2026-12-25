@@ -1,21 +1,26 @@
 const runs = 20
 const clear = 3.29
-const smallest = 2.0
+const instruction_floor = 0.1
 
-# Times the workspace's performance tests on another git revision and on the
-# working copy, and says whether their time or memory changed.
+# Compare performance tests on another git revision and the working copy.
 #
 # Performance tests are the tests of crates with `perf = true` in the Nix config.
-# They're built with the release profile. Each one runs 20 times on both sides,
-# alternating, after all builds have finished.
+# They're built with the release profile. Each test runs 20 times on both sides,
+# alternating, after a warmup on each side. Results are medians, revision first.
 #
-# It prints a line for each test, with the other revision on the left:
-#   parse  time 120 ms -> 90.0 ms (-25.0%, faster)  memory 8.00 MiB -> 8.00 MiB (0.0%, no clear change)
+#   wall time        elapsed time
+#   CPU time         time on all threads and child processes, including kernel time
+#   instructions     user-space instructions only, if the CPU exposes a counter
+#   memory           peak memory of the largest process over the whole test
 #
-#   time             median wall time of the whole test, including its setup
-#   memory           median peak memory of the test's largest process
-#   no clear change  the difference is under 2%, or within the variation
-#                    between runs
+# By default the whole test counts, including setup. If both revisions mark
+# sections with BASELINE_PERF_CONTROL and BASELINE_PERF_ACK, only those sections
+# count toward time and instructions. Sections add up. Memory always includes
+# setup. See the README for the protocol.
+#
+# "no clear change" means the difference is within the variation between runs
+# or below 2% for time and memory or 0.1% for instructions. Linux perf must be
+# allowed to count events. Check kernel.perf_event_paranoid if it can't.
 #
 # If both sides build the same test binaries, it prints "unchanged" and times
 # nothing. A test that only one side has is listed without a time. Tests marked
@@ -27,7 +32,7 @@ const smallest = 2.0
 # from the working copy's Nix config. Files that Git doesn't track aren't in the
 # working copy's build.
 #
-# Exit status: 0 if every test ran, whatever the result, 1 if a build or test
+# Exit status: 0 for a completed comparison, 1 if a build, test or measurement
 # failed, 2 for invalid arguments.
 def main [
     test?: string # Only tests with this in their name.
@@ -84,6 +89,7 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
     }
 
     mut failed = false
+    mut events = ""
     for crate in $compared {
         if ($crate.tests | flatten | is-empty) { continue }
         print $"($crate.name), ($against) -> working copy"
@@ -95,18 +101,16 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
         let new = $crate.tests.1
         let known = $old | get id
         let shared = $new | where id in $known
-        let width = $shared | get test | str length | append 0 | math max
         for test in $shared {
             let others = $old | where id == $test.id | first
-            let samples = sample $tmp $crate.sides [$others $test]
+            if $events == "" { $events = available-events }
+            let samples = sample $tmp $crate.sides [$others $test] $events
             if $samples == null {
                 print -e $"  ($test.test) failed"
                 $failed = true
                 continue
             }
-            let time = verdict ($samples | get old.time) ($samples | get new.time) {|value| format-time $value } "faster" "slower"
-            let memory = verdict ($samples | get old.memory) ($samples | get new.memory) {|value| format-memory $value } "less" "more"
-            print $"  ($test.test | fill --width $width)  time ($time)  memory ($memory)"
+            report $test.test $samples ("instructions" in $events)
         }
         let ids = $shared | get id
         for test in ($new | where id not-in $ids) { print $"  ($test.test) isn't in ($against), not compared" }
@@ -136,32 +140,107 @@ def tests [tmp: path, side: record]: nothing -> table<id: string, file: string, 
     } | flatten
 }
 
-def sample [tmp: path, sides: list<record>, tests: list<record>]: nothing -> any {
-    let time = {|index|
-        let test = $tests | get $index
-        let result = run-test $tmp ($sides | get $index) $test.file $test.test
-        if $result.exit_code != 0 {
-            print -e $result.stderr
-            null
-        } else {
-            $result.stdout | parse "{time} {memory}" | into int time memory | first
-        }
+def counters [output: string]: nothing -> record {
+    $output
+    | parse -r '(?m)^ *(?<value>[\d.]+) +(?<event>duration_time|task-clock-ns|instructions|seconds time elapsed|KiB)\b'
+    | where { $in.event not-in [instructions task-clock-ns] or $in.value != "0" }
+    | reduce --fold {} {|row counts| $counts | insert $row.event $row.value }
+}
+
+def available-events []: nothing -> string {
+    let events = "duration_time,software/config=1,name=task-clock-ns/"
+    let all = $"($events),instructions:u"
+    let probe = ^env -i $time_test $all | complete
+    if $probe.exit_code == 0 {
+        let counts = counters $probe.stdout
+        if $counts.task-clock-ns? != null and $counts.instructions? != null { return $all }
     }
+    let probe = ^env -i $time_test $events | complete
+    if $probe.exit_code != 0 or (counters $probe.stdout).task-clock-ns? == null {
+        error make {msg: $"perf can't count CPU time. Check kernel.perf_event_paranoid.\n($probe.stderr)"}
+    }
+    print -e "perf can't count user-space instructions. Omitting instructions."
+    $events
+}
+
+def measure [tmp: path, side: record, test: record, events: string, mode: string]: nothing -> any {
+    let result = run-test $tmp $side $test.file $test.test $events $mode
+    if $result.exit_code == 2 {
+        error make {msg: $"perf failed. Check kernel.perf_event_paranoid.\n($result.stderr)"}
+    }
+    if $result.exit_code != 0 {
+        print -e $result.stderr
+        return null
+    }
+    counters $result.stdout
+}
+
+def reading [counts: record, mode: string]: nothing -> record {
+    if $mode == "sections" and $counts.duration_time == "0" {
+        error make {msg: "The test didn't measure a section on every run."}
+    }
+    if $counts.task-clock-ns? == null {
+        error make {msg: "perf didn't count CPU time. Check kernel.perf_event_paranoid."}
+    }
+    let wall = if $mode == "sections" {
+        ($counts.duration_time | into int) / 1000
+    } else {
+        ($counts."seconds time elapsed" | into float) * 1000000
+    }
+    {
+        wall: $wall
+        cpu: (($counts.task-clock-ns | into int) / 1000)
+        instructions: (if $counts.instructions? != null { $counts.instructions | into int })
+        memory: ($counts.KiB | into int)
+    }
+}
+
+def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]: nothing -> any {
+    let run = {|index mode|
+        measure $tmp ($sides | get $index) ($tests | get $index) $events $mode
+    }
+    let old = do $run 0 sections
+    if $old == null { return null }
+    let new = do $run 1 sections
+    if $new == null { return null }
+    let sectioned = [$old $new] | where duration_time != "0" | length
+    let mode = if $sectioned == 2 { "sections" } else { "whole" }
+
     mut samples = []
-    for round in 0..$runs {
+    for round in 1..$runs {
         let order = if $round mod 2 == 0 { [0 1] } else { [1 0] }
         mut row = {}
         for index in $order {
-            let result = do $time $index
+            let result = do $run $index $mode
             if $result == null { return null }
-            $row = $row | insert ([old new] | get $index) $result
+            $row = $row | insert ([old new] | get $index) (reading $result $mode)
         }
-        if $round > 0 { $samples = $samples | append $row }
+        $samples = $samples | append $row
     }
-    $samples
+    let scope = match $sectioned {
+        0 => "whole test"
+        1 => "whole test, only one revision used sections"
+        2 => "sections"
+    }
+    {scope: $scope old: ($samples | get old) new: ($samples | get new)}
 }
 
-def verdict [old: list<int>, new: list<int>, format: closure, lower: string, higher: string]: nothing -> string {
+def report [name: string, samples: record, instructions: bool] {
+    let old = $samples.old
+    let new = $samples.new
+    print $"  ($name) \(($samples.scope))"
+    print $"    wall time     (verdict $old.wall $new.wall {|v| format-time $v } faster slower)"
+    print $"    CPU time      (verdict $old.cpu $new.cpu {|v| format-time $v } less more)"
+    if null not-in $old.instructions and null not-in $new.instructions {
+        let format = {|v| $v | math round | into string --group-digits }
+        print $"    instructions  (verdict $old.instructions $new.instructions $format fewer more $instruction_floor)"
+    } else if $instructions {
+        print -e $"($name): perf couldn't count instructions on every run. Omitting instructions."
+    }
+    print $"    memory        (verdict $old.memory $new.memory {|v| format-memory $v } less more)"
+}
+
+def verdict [old: list<number>, new: list<number>, format: closure, lower: string, higher: string, smallest: float = 2.0]: nothing -> string {
     let before = $old | math median
     let after = $new | math median
     let change = ($after - $before) / $before * 100

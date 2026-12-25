@@ -34,6 +34,11 @@ in {
   '';
 
   timeTest = pkgs.writeShellScript "baseline-time-test" ''
+    stat=(${lib.getExe pkgs.perf} stat --no-big-num --hybrid-merge)
+    if [ $# = 1 ]; then
+      exec "''${stat[@]}" -e "$1" -o /dev/stdout -- ${pkgs.coreutils}/bin/true
+    fi
+
     ${prepare}
     load_env "$2"
     test="$binaries/tests/$2"
@@ -45,12 +50,18 @@ in {
     fi
 
     results=$(mktemp -d)
-    start=$EPOCHREALTIME
-    if ! ${lib.getExe pkgs.time} --format %M --output "$results/memory" "$test" --exact "$3" > "$results/log" 2>&1; then
-      cat "$results/log" >&2
+    if [ "$5" = sections ]; then
+      export BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack"
+      mkfifo "$BASELINE_PERF_CONTROL" "$BASELINE_PERF_ACK"
+      stat+=(-D -1 --control "fifo:$BASELINE_PERF_CONTROL,$BASELINE_PERF_ACK")
+    fi
+    if ! "''${stat[@]}" -e "$4" -o "$results/stats" -- \
+      ${lib.getExe pkgs.time} --quiet --format '%M KiB' --output "$results/memory" \
+      "$test" --exact "$3" > "$results/log" 2>&1; then
+      grep -vxE 'Events (enabled|disabled)' "$results/log" >&2 || true
+      if [ ! -s "$results/memory" ]; then exit 2; fi
       exit 1
     fi
-    end=$EPOCHREALTIME
-    echo "$((''${end/./} - ''${start/./})) $(< "$results/memory")"
+    cat "$results/stats" "$results/memory"
   '';
 }

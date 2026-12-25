@@ -136,7 +136,40 @@ nix run .#perf -- --against main
 nix run .#perf -- --against HEAD resize_long_chat
 ```
 
-It alternates between the two builds and prints the median time and peak memory of each test, with a change only called faster or slower when it's bigger than the noise. Both builds come from Nix, so crates that didn't change aren't rebuilt.
+After a warmup, baseline alternates between the two builds for 20 runs each. It compares the medians for wall time, CPU time, user-space instructions and peak memory separately. CPU time includes kernel time and work on other threads and in child processes. A change has to exceed the noise between runs and reach 2% for time or memory, or 0.1% for instructions.
+
+To leave setup out of the comparison, wrap the work you want to measure in `section`. This helper runs the same work under `cargo test` and `nix flake check`, where the variables are unset.
+
+```rust
+fn section<T>(work: impl FnOnce() -> T) -> T {
+    use std::env::var_os;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Write};
+
+    let (Some(control), Some(ack)) = (var_os("BASELINE_PERF_CONTROL"), var_os("BASELINE_PERF_ACK"))
+    else {
+        return work();
+    };
+    let mut control = File::options().write(true).open(control).unwrap();
+    let mut ack = BufReader::new(File::open(ack).unwrap());
+    let mut send = |command: &[u8]| {
+        control.write_all(command).unwrap();
+        let mut reply = String::new();
+        ack.read_line(&mut reply).unwrap();
+        assert!(reply.ends_with("ack\n"));
+    };
+    send(b"enable\n");
+    let result = work();
+    send(b"disable\n");
+    result
+}
+```
+
+Both variables name pipes. Write `enable\n` or `disable\n` to the control pipe and wait for `ack\n` on the other pipe before continuing. Linux `perf` can leave a NUL byte at the start of the next reply.
+
+Separate sections in one test add up. Don't overlap them. If either revision has no sections during warmup, baseline measures the whole test on both sides and flags any mismatch. Peak memory always covers the whole test, including setup. It's the largest peak of any one process, not the sum.
+
+`nix run .#perf` uses Linux `perf`. If it can't count CPU time, check `kernel.perf_event_paranoid`. Some virtual machines don't expose an instruction counter. In that case baseline reports the other measurements.
 
 The release profile leaves out `debug_assert!` and overflow checks, so keep other tests out of that crate.
 
