@@ -12,7 +12,7 @@ const LOG: &str = "nix-support/baseline-log";
 /// The output of a unit another unit depends on, and what the builder recorded about it.
 pub struct Dep {
     pub key: String,
-    pub out: PathBuf,
+    pub out: String,
     pub info: Value,
 }
 
@@ -30,7 +30,7 @@ impl Dep {
                 let info = read(out)?;
                 Ok(Dep {
                     key: key.clone(),
-                    out: out.clone(),
+                    out: out.to_string_lossy().into_owned(),
                     info,
                 })
             })
@@ -49,22 +49,20 @@ impl Dep {
         self.info["package"].as_str().unwrap_or_default()
     }
 
-    pub fn strings(&self, field: &str) -> Vec<&str> {
+    pub fn strings(&self, field: &str) -> impl Iterator<Item = &str> {
         self.info[field]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .collect()
     }
 
-    pub fn pairs(&self, field: &str) -> Vec<(&str, &str)> {
+    pub fn pairs(&self, field: &str) -> impl Iterator<Item = (&str, &str)> {
         self.info[field]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?)))
-            .collect()
     }
 }
 

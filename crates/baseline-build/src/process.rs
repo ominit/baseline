@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -56,20 +57,25 @@ impl Process {
     /// The line `cargo -vv` prints for the process, without the control characters that cargo's
     /// output drops.
     pub fn line(&self) -> String {
-        let quote = |word: &str| {
-            shlex::try_quote(word).map_or_else(|_| word.to_owned(), |word| word.into_owned())
-        };
-        let words: Vec<String> = self
-            .env
-            .iter()
-            .map(|(name, value)| format!("{name}={}", quote(value)))
-            .chain(std::iter::once(quote(&self.program)))
-            .chain(self.args.iter().map(|arg| quote(arg)))
-            .collect();
-        format!("     Running `{}`", words.join(" "))
-            .chars()
-            .filter(|char| !char.is_ascii_control() || char.is_ascii_whitespace())
-            .collect()
+        fn quote(word: &str) -> Cow<'_, str> {
+            shlex::try_quote(word).unwrap_or(Cow::Borrowed(word))
+        }
+
+        let mut line = String::from("     Running `");
+        for (name, value) in &self.env {
+            line.push_str(name);
+            line.push('=');
+            line.push_str(&quote(value));
+            line.push(' ');
+        }
+        line.push_str(&quote(&self.program));
+        for arg in &self.args {
+            line.push(' ');
+            line.push_str(&quote(arg));
+        }
+        line.push('`');
+        line.retain(|c| !c.is_ascii_control() || c.is_ascii_whitespace());
+        line
     }
 
     fn command(&self) -> Command {

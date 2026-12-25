@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -137,11 +137,11 @@ fn files(target: &Target, test: bool, out: &Path, hash: &str) -> Vec<(String, Pa
         .collect()
 }
 
-fn unique<T: Ord + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
-    let mut seen = BTreeSet::new();
+fn unique<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
     items
         .into_iter()
-        .filter(|item| seen.insert(item.clone()))
+        .filter(|item| seen.insert(*item))
         .collect()
 }
 
@@ -159,8 +159,8 @@ fn test_env(
     search_path.extend(
         compiled
             .iter()
-            .filter(|dep| dep.pairs("files").iter().any(|(kind, _)| *kind == "dylib"))
-            .map(|dep| dep.out.to_string_lossy().into_owned()),
+            .filter(|dep| dep.pairs("files").any(|(kind, _)| kind == "dylib"))
+            .map(|dep| dep.out.clone()),
     );
     search_path.push(host.target_libdir.clone());
     process.env(host::DYLIB_PATH, search_path.join(":"));
@@ -184,19 +184,18 @@ fn split<'a>(unit: &Unit, deps: &'a [Dep]) -> (Vec<&'a Dep>, Vec<&'a Dep>) {
     (compiled, runs)
 }
 
-fn search_paths(compiled: &[&Dep]) -> Vec<String> {
-    unique(
-        compiled
-            .iter()
-            .filter(|dep| dep.kind() != "build-script")
-            .flat_map(|dep| {
-                let mut paths = vec![dep.out.to_string_lossy().into_owned()];
-                if dep.info["procMacro"] != true {
-                    paths.extend(dep.strings("searchPaths").into_iter().map(str::to_owned));
-                }
-                paths
-            }),
-    )
+fn search_paths<'a>(compiled: &[&'a Dep]) -> Vec<&'a str> {
+    let mut paths = Vec::new();
+    for dep in compiled {
+        if dep.kind() == "build-script" {
+            continue;
+        }
+        paths.push(dep.out.as_str());
+        if dep.info["procMacro"] != true {
+            paths.extend(dep.strings("searchPaths"));
+        }
+    }
+    unique(paths)
 }
 
 fn extern_name<'a>(unit: &'a Unit, dep: &'a Dep) -> &'a str {
@@ -247,21 +246,18 @@ fn extern_args(unit: &Unit, target: &Target, compiled: &[&Dep]) -> Vec<String> {
 
 /// The build script runs whose libraries a unit links: its own package's, unless it's a build
 /// script, and those of the units it links.
-fn scripts(
+fn scripts<'a>(
     target: &Target,
-    runs: &[&Dep],
-    compiled: &[&Dep],
-) -> io::Result<(Vec<String>, Vec<Dep>)> {
-    let mut to_link: Vec<String> = Vec::new();
+    runs: &[&'a Dep],
+    compiled: &[&'a Dep],
+) -> io::Result<(Vec<&'a str>, Vec<Dep>)> {
+    let mut to_link = Vec::new();
     if target.kind != Kind::BuildScript {
-        to_link.extend(
-            runs.iter()
-                .map(|run| run.out.to_string_lossy().into_owned()),
-        );
+        to_link.extend(runs.iter().map(|run| run.out.as_str()));
     }
     for dep in compiled {
-        if dep.info["forHost"] != true && !dep.strings("linkable").is_empty() {
-            to_link.extend(dep.strings("toLink").into_iter().map(str::to_owned));
+        if dep.info["forHost"] != true && dep.strings("linkable").next().is_some() {
+            to_link.extend(dep.strings("toLink"));
         }
     }
     let to_link = unique(to_link);

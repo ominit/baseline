@@ -3,7 +3,8 @@ use std::path::Path;
 use serde_json::json;
 
 use super::{
-    applies_to, assertion_args, codegen_args, doctest_paths, files, library_paths, strip_args,
+    applies_to, assertion_args, codegen_args, doctest_paths, files, library_paths, search_paths,
+    strip_args,
 };
 use crate::info::Dep;
 use crate::output::LinkArgTarget;
@@ -109,6 +110,23 @@ fn files_are_named_like_rustc_names_them() {
     assert_eq!(
         files(&lib, true, out, "h"),
         [("bin".to_owned(), out.join("my_lib-h"))]
+    );
+}
+
+#[test]
+fn search_paths_keep_the_first_occurrence_in_dependency_order() {
+    let dep = |out: &str, info| Dep {
+        key: out.into(),
+        out: out.into(),
+        info,
+    };
+    let lib = dep("lib", json!({"searchPaths": ["shared", "other"]}));
+    let other = dep("other", json!({"searchPaths": ["shared", "last"]}));
+    let script = dep("script", json!({"kind": "build-script"}));
+    let proc_macro = dep("macro", json!({"procMacro": true, "searchPaths": ["host"]}));
+    assert_eq!(
+        search_paths(&[&lib, &script, &proc_macro, &other]),
+        ["lib", "shared", "other", "macro", "last"]
     );
 }
 
