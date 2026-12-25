@@ -33,7 +33,10 @@ struct Args {
 fn main() -> io::Result<()> {
     let args = Args::parse();
     if let Some([name, checkout]) = args.find_package.as_deref() {
-        println!("{}", lock::dirs::find(Path::new(checkout), name)?);
+        println!(
+            "{}",
+            lock::dirs::Checkout::read(Path::new(checkout))?.find(name)?
+        );
         return Ok(());
     }
     let sources = args

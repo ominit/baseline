@@ -2,6 +2,7 @@ mod cargo;
 pub mod dirs;
 mod units;
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
@@ -302,10 +303,16 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
     }
     let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
+    let mut checkouts = HashMap::new();
     for (unit_package, package) in unit_packages.values() {
         let checkout = match (sources, package["source"].as_str()) {
             (Some(sources), Some(source)) if source.starts_with("git+") => {
-                Some(sources.checkout(source)?)
+                Some(&*match checkouts.entry(source) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(dirs::Checkout::read(sources.checkout(source)?)?)
+                    }
+                })
             }
             _ => None,
         };
