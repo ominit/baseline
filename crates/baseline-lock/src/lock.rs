@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 
 use serde_json::{Map, Value};
 
@@ -288,15 +289,24 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
             "baseline plans builds for {HOST}, which cannot be worked out on {host}"
         )));
     }
-    let metadata = cargo_json(
-        root,
-        sources,
-        &["metadata", "--format-version", "1", "--all-features"],
-        &[],
-    )?;
-    let mut graphs = GRAPHS
-        .iter()
-        .map(|(name, args)| Ok((*name, unit_graph(root, sources, args)?)))
+    let (metadata, graphs) = thread::scope(|scope| {
+        let graphs = GRAPHS.map(|(name, args)| {
+            let graph = scope.spawn(move || unit_graph(root, sources, args));
+            (name, graph)
+        });
+        let metadata = cargo_json(
+            root,
+            sources,
+            &["metadata", "--format-version", "1", "--all-features"],
+            &[],
+        );
+        let graphs = graphs.map(|(name, graph)| (name, graph.join().expect("no panic")));
+        (metadata, graphs)
+    });
+    let metadata = metadata?;
+    let mut graphs = graphs
+        .into_iter()
+        .map(|(name, graph)| Ok((name, graph?)))
         .collect::<io::Result<Vec<_>>>()?;
     if let Some(graph) = perf_graph(root, sources, &metadata, perf)? {
         graphs.push((PERF, graph));
