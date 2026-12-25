@@ -39,7 +39,12 @@
       cp -r ${checkout} "$out/checkout"
       chmod -R u+w "$out/checkout"
       ${lib.concatMapStrings place crates}
-      cp ${crateSources}/${entry (builtins.head crates)}/.cargo-config "$out/config.toml"
+      substitute ${crateSources}/${entry (builtins.head crates)}/.cargo-config "$out/config.toml" \
+        --replace-fail vendored-sources "$out"
+      cat >> "$out/config.toml" <<EOF
+      [source."$out"]
+      directory = "$out/crates"
+      EOF
     '';
   repositories = lib.mapAttrsToList repository (lib.groupBy (crate: crate.source) gitCrates);
 in
@@ -59,6 +64,5 @@ in
     done
     for repository in ${toString repositories}; do
       cat "$repository/config.toml" >> "$out/.cargo/config.toml"
-      cp -P "$repository"/crates/* "$out"
     done
   ''
