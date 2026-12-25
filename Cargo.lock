@@ -92,6 +92,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "baseline-perf"
+version = "0.1.0"
+dependencies = [
+ "baseline-build",
+ "baseline-lock",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,9 +1,8 @@
-mod lock;
-
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use baseline_lock::lock;
 use clap::Parser;
 
 /// Writes baseline.lock next to each Cargo.lock, with what evaluation needs to know about the

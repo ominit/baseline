@@ -1,24 +1,8 @@
-mod cfg;
-mod compile;
-mod config;
-mod host;
-mod info;
-mod manifest;
-mod output;
-mod process;
-mod run;
-mod unit;
-mod unused;
-
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-
-use crate::config::Config;
-use crate::host::Host;
-use crate::unit::{Mode, Unit};
 
 /// Compiles one unit of a cargo build, or runs one build script, the way cargo does, from the
 /// description of the unit that Nix writes. It prints the process like `cargo -vv` does.
@@ -44,29 +28,14 @@ struct Args {
     out: PathBuf,
 }
 
-fn invalid(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn build(unit: &Path, host: &Path, out: &Path) -> io::Result<()> {
-    let unit = Unit::read(unit)?;
-    let config = Config::read(&unit.config)?;
-    let host = Host::read(host, &config)?;
-    match unit.mode {
-        Mode::Run => run::run(&unit, &host, out),
-        Mode::Build | Mode::Test => compile::compile(&unit, &config, &host, out),
-        Mode::Doctest => compile::doctest(&unit, &host, out),
-    }
-}
-
 fn run(args: &Args) -> io::Result<()> {
     match (&args.describe_host, &args.unit, &args.host) {
         (Some(config), ..) => {
-            println!("{}", host::describe(&Config::read(config)?)?);
+            println!("{}", baseline_build::describe_host(config)?);
             Ok(())
         }
-        (None, Some(unit), Some(host)) => build(unit, host, &args.out),
-        (None, Some(reports), None) => unused::check(reports),
+        (None, Some(unit), Some(host)) => baseline_build::build(unit, host, &args.out),
+        (None, Some(reports), None) => baseline_build::check_dependencies(reports),
         (None, None, _) => unreachable!("clap requires a unit"),
     }
 }
