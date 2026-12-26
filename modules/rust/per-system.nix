@@ -106,9 +106,7 @@
       meta.mainProgram = "baseline-lock";
     } ''
       makeBinaryWrapper ${lib.getExe planner} "$out/bin/baseline-lock" \
-        --add-flag --workspace=${cargoSources.plan} \
-        --add-flag --inputs=${builtins.toFile "plan-inputs.json" (builtins.toJSON lockedPlan.inputs)} \
-        ${lib.concatMapStrings (name: "--add-flag --perf=${name} ") perf}--prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
+        --prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
   cargoConfig = import ./lib/cargo-config.nix {inherit lib root;};
@@ -270,6 +268,12 @@ in {
     else {
       formatter.baseline-lock = {
         command = lib.getExe baselineLock;
+        options =
+          [
+            "--workspace=${cargoSources.plan}"
+            "--inputs=${builtins.toFile "plan-inputs.json" (builtins.toJSON lockedPlan.inputs)}"
+          ]
+          ++ map (name: "--perf=${name}") perf;
         includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "flake.lock" "rust-toolchain" "rust-toolchain.toml"];
       };
     };
