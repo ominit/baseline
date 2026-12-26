@@ -23,6 +23,7 @@ For the most part, you are the code owner.
 
 ## Code
 
+- NO IFD.
 - Break up god files. Shared logic goes in a shared module, not copied into each caller.
 - Fix warnings instead of silencing them.
 - Delete tests that don't test anything real.
