@@ -1,6 +1,14 @@
 use std assert
 use units.nu
 
+export def stale [reason: string] {
+    let result = nix eval --option allow-import-from-derivation false --raw .#crate-0000.drvPath | complete
+    assert ($result.exit_code != 0) $"accepted a stale plan after changing ($reason)"
+    assert ($result.stderr | str contains 'baseline.lock is out of date') $result.stderr
+    assert ($result.stderr | str contains $reason) $result.stderr
+    assert ($result.stderr | str contains 'nix fmt') $result.stderr
+}
+
 export def snapshot [] {
     {graph: (open --raw baseline.lock | from json) paths: (units paths $env.PWD)}
 }

@@ -29,18 +29,16 @@
       lib.assertMsg (builtins.elem name memberNames) "baseline: baseline.rust.tests.${name}.perf is set, but the workspace has no member ${name}.")
     (builtins.attrNames (lib.filterAttrs (_: test: test.perf) settings.tests));
 
+  lockedPlan = import ./lib/locked-plan.nix {
+    inherit lib root cargoSources cargoConfig rustToolchain perf;
+  };
+  inherit (lockedPlan) stale;
   data =
     if dynamic
     then null
-    else let
-      lock = lib.importJSON (root + "/baseline.lock");
-    in
-      if perf == [] || lock ? perf
-      then lock
-      else stale "no plan for the performance tests";
+    else lockedPlan.data;
   cargoLock = lib.importTOML (root + "/Cargo.lock");
   locked = cargoLock.package;
-  stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
   git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
 
   registrySource = import ./lib/registry-source.nix {inherit lib pkgs;};
@@ -108,13 +106,15 @@
       meta.mainProgram = "baseline-lock";
     } ''
       makeBinaryWrapper ${lib.getExe planner} "$out/bin/baseline-lock" \
+        --add-flag --workspace=${cargoSources.plan} \
+        --add-flag --inputs=${builtins.toFile "plan-inputs.json" (builtins.toJSON lockedPlan.inputs)} \
         ${lib.concatMapStrings (name: "--add-flag --perf=${name} ") perf}--prefix PATH : ${lib.makeBinPath [rustToolchain pkgs.nix-prefetch-git]}
     '';
 
   cargoConfig = import ./lib/cargo-config.nix {inherit lib root;};
   template = import ./lib/unit-template.nix {
     inherit lib stdenv rustToolchain builder;
-    config = cargoConfig;
+    config = cargoConfig.build;
   };
   unitInputs = {
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
@@ -124,7 +124,7 @@
       crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;
-    config = cargoConfig;
+    config = cargoConfig.build;
     patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
     inherit perf;
   };

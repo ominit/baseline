@@ -104,6 +104,9 @@ fn run(command: &mut Command) -> io::Result<Vec<u8>> {
 /// variables too, and those would change the lock, so only the ones that say where crates come from
 /// get through.
 fn passes_to_cargo(name: &str) -> bool {
+    if name == "RUSTFLAGS" {
+        return false;
+    }
     !name.starts_with("CARGO_")
         || name == "CARGO_HOME"
         || [
@@ -352,9 +355,14 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
 /// Writes baseline.lock next to Cargo.lock, with the git sources, where packages that aren't from
 /// a registry live, and the units of each of `GRAPHS`. The hash of a git source already in the file
 /// is kept, so only a new git source is fetched.
-pub fn update(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Result<Outcome> {
-    let root = root.canonicalize()?;
-    let locked = cargo::read(&fs::read_to_string(root.join("Cargo.lock"))?)?;
+pub fn update(
+    root: &Path,
+    sources: Option<&Sources>,
+    perf: &[String],
+    snapshot: Option<(&Path, &Path)>,
+) -> io::Result<Outcome> {
+    let workspace = snapshot.map_or(root, |(workspace, _)| workspace);
+    let locked = cargo::read(&fs::read_to_string(workspace.join("Cargo.lock"))?)?;
     let path = root.join(FILE);
     let existing = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
@@ -367,7 +375,10 @@ pub fn update(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Re
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|existing| existing["git"].as_object().cloned())
         .unwrap_or_default();
-    let mut data = plan(&root, sources, perf)?;
+    let mut data = plan(workspace, sources, perf)?;
+    if let Some((_, inputs)) = snapshot {
+        data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;
+    }
     let mut git = Map::new();
     for source in git_sources(&locked) {
         let hash = match previous_git.get(source).and_then(Value::as_str) {

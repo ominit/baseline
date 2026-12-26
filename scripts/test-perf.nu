@@ -92,7 +92,6 @@ baseline-perf = { path = "../baseline-perf" }
     '' | save crates/speed/src/lib.rs
     let manifest = open Cargo.toml
     $manifest | update workspace.members { append [crates/speed crates/baseline-perf] } | to toml | save -f Cargo.toml
-    project relock
 }
 
 def write-tests [--new, --broken] {
@@ -122,12 +121,13 @@ def test [compare: path, --dynamic] {
 
     add-crate
     write-tests
+    project relock
     open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
             baseline.rust.tests.speed.perf = true;' | save -f flake.nix
     if not $dynamic {
         git add --all
         let stale = nix eval .#checks.x86_64-linux.test-speed.drvPath | complete
-        assert ($stale.stderr | str contains 'no plan for the performance tests') $stale.stderr
+        assert ($stale.stderr | str contains 'baseline.lock is out of date (performance tests)') $stale.stderr
         nix fmt -- --quiet
         let lock = open --raw baseline.lock | from json
         assert ($lock.perf.roots | all { $in starts-with 'speed ' }) ($lock.perf.roots | to nuon)

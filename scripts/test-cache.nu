@@ -53,6 +53,7 @@ def tools [baseline: path, tmp: path, original: record] {
 
 def update-dep [name: string, ...args: string] {
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo update --quiet -p $name ...$args }
+    cache stale Cargo.lock
     project write-lock
 }
 
@@ -78,6 +79,7 @@ def registry [] {
     cache check 'remove dependency' $pinned $removed crate-0009 --checks $dependencies
     assert ($removed.paths == $base.paths) 'removing dependency did not recover original derivations'
     open --raw Cargo.toml | str replace 'memchr = "=2.8.4"' 'memchr = { version = "=2.8.4", default-features = false }' | save -f Cargo.toml
+    cache stale Cargo.toml
     project write-lock
     let root = cache snapshot
     assert ($root.graph.release != $removed.graph.release) 'expected a feature change'
@@ -100,7 +102,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     nix fmt -- --quiet Cargo.lock
     assert (not ("baseline.lock" | path exists)) 'dynamic formatter wrote baseline.lock'
     let original = units generated $dir
-    assert ($original.graph == ($locked.graph | reject git)) 'dynamic plan differs from the lock'
+    assert ($original.graph == ($locked.graph | reject git inputs)) 'dynamic plan differs from the lock'
     let shared = {|snapshot| $snapshot.paths | reject checks.treefmt }
     assert ((do $shared $original) == (do $shared $locked)) 'dynamic units or checks differ from locked ones'
     'invalid' | save baseline.lock
@@ -160,8 +162,48 @@ def dynamic-registry [dir: path] {
     cache check 'dynamic build script' $changed $script crate-0007 --checks $code
 }
 
+def plan [] {
+    for edit in [
+        [file from to];
+        [Cargo.toml 'codegen-units = 1' 'codegen-units = 2']
+        [Cargo.toml 'debug = false' 'debug = true']
+        [Cargo.toml ', "crates/crate-0009"' '']
+        [crates/crate-0009/Cargo.toml 'default = []' 'default = ["f0"]']
+        [rust-toolchain.toml (open rust-toolchain.toml | get toolchain.channel) '1.100.1']
+    ] {
+        let text = open --raw $edit.file
+        $text | str replace $edit.from $edit.to | save -f $edit.file
+        cache stale $edit.file
+        $text | save -f $edit.file
+    }
+
+    let lock = open --raw baseline.lock
+    $lock | from json | reject inputs | to json | save -f baseline.lock
+    cache stale 'missing plan inputs'
+    nix fmt -- --formatters baseline-lock --quiet
+    assert ((open --raw baseline.lock) == $lock) 'nix fmt did not upgrade the lock'
+
+    let dir = 'crates/crate-0009'
+    mkdir $"($dir)/tests"
+    for path in [build.rs src/bin/added.rs tests/added.rs] {
+        let target = $dir | path join $path
+        '' | save $target
+        cache stale $"added ($target)"
+        rm $target
+    }
+    let file = $"($dir)/tests/added.rs"
+    '#[test] fn added() {}' | save $file
+    nix fmt -- --formatters baseline-lock --quiet
+    assert ('crate-0009 test:added test' in (cache snapshot).paths.test) 'nix fmt missed the new test'
+    rm $file
+    cache stale $"removed ($file)"
+    nix fmt -- --formatters baseline-lock --quiet
+    assert ((open --raw baseline.lock) == $lock) 'nix fmt missed the deleted test'
+}
+
 def test [baseline: path, tmp: path, --dynamic] {
     formatter
+    plan
     let original = cache snapshot
     let users = $original.graph.release.units | transpose key entry
     assert ($users | all { ($in.key starts-with 'crate-0009 ') or 'crate-0009 lib' not-in ($in.entry.deps? | default []) }) 'expected a leaf crate'
@@ -172,7 +214,13 @@ def test [baseline: path, tmp: path, --dynamic] {
     cache check 'nextest config' $original (cache add-text .config/nextest.toml "[profile.default]\n") --checks [treefmt]
     cache check 'clippy config' $original (cache add-text clippy.toml "msrv = \"1.85\"\n") --checks [clippy treefmt]
     cache check 'cargo alias' $original (cache add-text .cargo/config.toml "\n[alias]\nprobe = \"check\"\n") --checks $dependencies
-    cache check 'cargo flags' $original (cache add-text .cargo/config.toml "\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cfg\", \"probe\"]\n") ...$everything --checks $dependencies
+    let config = open --raw .cargo/config.toml
+    "\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cfg\", \"probe\"]\n" | save -a .cargo/config.toml
+    cache stale .cargo/config.toml
+    project write-lock
+    cache check 'cargo flags' $original (cache snapshot) ...$everything --checks $dependencies
+    $config | save -f .cargo/config.toml
+    project write-lock
     cache check 'crate readme' $original (cache add-text crates/crate-0009/README.md 'notes') crate-0009 --checks [clippy doc]
     cache check 'crate license' $original (cache add-text crates/crate-0009/LICENSE 'terms') crate-0009 --checks [clippy deny doc]
     cache check 'new module' $original (cache add-text crates/crate-0009/src/extra.rs '') crate-0009 --checks $code

@@ -21,6 +21,12 @@ struct Args {
     #[arg(long, requires = "sources", conflicts_with = "files")]
     plan: bool,
 
+    #[arg(long, requires = "inputs", conflicts_with_all = ["plan", "find_package"])]
+    workspace: Option<PathBuf>,
+
+    #[arg(long, requires = "workspace")]
+    inputs: Option<PathBuf>,
+
     /// A workspace member whose tests are built with the release profile, planned as `perf`.
     #[arg(long, value_name = "CRATE")]
     perf: Vec<String>,
@@ -67,8 +73,15 @@ fn main() -> io::Result<()> {
                 .find(|dir| dir.join("Cargo.lock").is_file())
         })
         .collect();
+    let cwd = std::env::current_dir()?;
     for root in roots {
-        match lock::update(root, sources.as_ref(), &args.perf)? {
+        let root = root.canonicalize()?;
+        let snapshot = args
+            .workspace
+            .as_deref()
+            .zip(args.inputs.as_deref())
+            .filter(|_| root == cwd);
+        match lock::update(&root, sources.as_ref(), &args.perf, snapshot)? {
             lock::Outcome::Unchanged => {}
             lock::Outcome::Written => println!("wrote {}", root.join(lock::FILE).display()),
         }
