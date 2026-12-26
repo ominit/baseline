@@ -23,7 +23,6 @@ For the most part, you are the code owner.
 
 ## Code
 
-- NO IFD.
 - Break up god files. Shared logic goes in a shared module, not copied into each caller.
 - Fix warnings instead of silencing them.
 - Delete tests that don't test anything real.
@@ -31,6 +30,7 @@ For the most part, you are the code owner.
 - Comments only for code so unusual that a reader can't infer why it must be written that way. Never comment to explain a change.
 - Rust dependencies go in `[workspace.dependencies]` with a full version triple.
 - Use `makeBinaryWrapper`, never `makeWrapper`.
+- No IFD.
 
 ## Checks and testing
 
