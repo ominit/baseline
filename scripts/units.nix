@@ -3,19 +3,23 @@
   system ? builtins.currentSystem,
 }: let
   locked = builtins.getFlake project;
-  inherit (locked.inputs) baseline;
+  provider =
+    if locked.inputs ? baseline
+    then "baseline"
+    else "flake-parts";
+  input = locked.inputs.${provider};
   inputs =
     locked.inputs
     // {
       inherit self;
-      baseline =
-        baseline
+      ${provider} =
+        input
         // {
           lib =
-            baseline.lib
+            input.lib
             // {
               mkFlake = args: module:
-                baseline.lib.mkFlake args {
+                input.lib.mkFlake args {
                   imports = [module];
                   debug = true;
                 };
@@ -37,9 +41,17 @@
   paths = builtins.mapAttrs (_: drv: drv.drvPath);
 in
   unitLogs
-  // {
+  // rec {
     profiles = builtins.attrNames (removeAttrs unitLogs ["cargo"]);
     usesLock = !(outputs.debug.baseline.rust.dynamicDerivations.enable or false);
+    rebuilds = {
+      inherit (drvs) checks;
+      inherit usesLock;
+      units = builtins.mapAttrs (_: log:
+        if usesLock
+        then paths log.byKey
+        else log.graph.drvPath) (removeAttrs unitLogs ["cargo"]);
+    };
     drvs = {
       release = paths unitLogs.release.byKey;
       test = paths unitLogs.test.byKey;
