@@ -8,6 +8,7 @@
   perf,
 }:
 pkgs.runCommand "baseline-plan.json" {
+  __contentAddressed = true;
   nativeBuildInputs = [rustToolchain];
   BASELINE_LOCK_SOURCES = lockSources;
 } ''

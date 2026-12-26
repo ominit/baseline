@@ -35,7 +35,9 @@ let
     templates.default = template params.templates.default;
     templates.bundle = template params.templates.bundle;
     templates.crates = lib.mapAttrs (_: template) params.templates.crates;
-    builder = restore params.builder;
+    unitTemplate = builtins.getEnv "unitTemplate";
+    shell = restore params.shell;
+    builder = builtins.storePath (builtins.getEnv "baselineBuilder");
     config = restore params.config;
     patches = lib.mapAttrs (_: restore) params.patches;
     inherit (params) perf;

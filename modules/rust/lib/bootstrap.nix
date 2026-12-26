@@ -2,6 +2,7 @@
   lib,
   pkgs,
   root,
+  dynamic,
 }: pname: let
   member = "crates/${pname}";
   manifest = lib.importTOML (root + "/${member}/Cargo.toml");
@@ -31,6 +32,7 @@
 in
   pkgs.rustPlatform.buildRustPackage {
     inherit pname;
+    __contentAddressed = dynamic;
     version = rootManifest.workspace.package.version;
     src = lib.fileset.toSource {
       inherit root;

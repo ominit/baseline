@@ -28,7 +28,7 @@
       bundle = serialize unitInputs.templates.bundle;
       crates = lib.mapAttrs (_: serialize) unitInputs.templates.crates;
     };
-    builder = serialize unitInputs.builder;
+    shell = serialize unitInputs.shell;
     config = serialize unitInputs.config;
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
     inherit (unitInputs) perf;
@@ -42,6 +42,8 @@
     lockFile = root + "/Cargo.lock";
     nixpkgsSrc = nixpkgs.outPath;
     unitsFile = ./units.nix;
+    inherit (unitInputs) unitTemplate;
+    baselineBuilder = unitInputs.builder;
     registrySourceFile = ./registry-source.nix;
   };
   instantiate = "nix-instantiate --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";

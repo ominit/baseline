@@ -66,7 +66,7 @@ def unit [old: record, new: record, drvs: record] {
     let profile = changed $a.profile $b.profile
     let deps = difference ($a.deps | columns) ($b.deps | columns)
     let settings = changed $a.entry $b.entry | where { $in not-in [deps profile features] }
-    let builder = {|drv| $drv.drvs | where { $in =~ '/[a-z0-9]{32}-baseline-build-[0-9].*\.drv$' } }
+    let builder = {|drv| $drv.drvs | append $drv.sources | where { $in =~ '/[a-z0-9]{32}-baseline-build-[0-9]' } }
     let reasons = [
         (if $features != "" { $"features: ($features)" })
         (if ($profile | is-not-empty) { $"profile: ($profile | str join ', ')" })

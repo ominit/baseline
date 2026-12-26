@@ -4,6 +4,8 @@
   localSource,
   registrySource,
   templates,
+  unitTemplate,
+  shell,
   builder,
   config,
   data,
@@ -15,6 +17,9 @@
   cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
+  template = import unitTemplate {inherit shell builder config;};
+  defaultTemplate = template templates.default;
+  crateTemplates = lib.mapAttrs (_: template) templates.crates;
 
   bundle = name: attrs: buildCommand:
     derivation (templates.bundle
@@ -120,9 +125,9 @@
       data.${name}.units;
     makeUnit = key: entry: let
       package = packageOf key;
-      template = templates.crates.${nameOf package} or templates.default;
+      attrs = crateTemplates.${nameOf package} or defaultTemplate;
     in
-      derivation (template
+      derivation (attrs
         // {
           name = lib.strings.sanitizeDerivationName key;
           unit = builtins.toJSON (

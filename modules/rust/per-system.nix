@@ -95,7 +95,7 @@
   vmTest = import ./lib/vm-test.nix {inherit pkgs runTests vm;};
 
   bootstrap = import ./lib/bootstrap.nix {
-    inherit lib pkgs;
+    inherit lib pkgs dynamic;
     root = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
   };
   builder = bootstrap "baseline-build";
@@ -110,16 +110,26 @@
     '';
 
   cargoConfig = import ./lib/cargo-config.nix {inherit lib root;};
-  template = import ./lib/unit-template.nix {
-    inherit lib stdenv rustToolchain builder;
-    config = cargoConfig.build;
-  };
+  environment = inputs:
+    (stdenv.mkDerivation {
+      name = "baseline-unit-environment";
+      dontUnpack = true;
+      dontConfigure = true;
+      dontInstall = true;
+      dontFixup = true;
+      strictDeps = true;
+      nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
+      inherit (inputs) buildInputs;
+      env = {CARGO_NET_OFFLINE = "true";} // inputs.env;
+    }).drvAttrs;
   unitInputs = {
+    unitTemplate = ./lib/unit-template.nix;
+    inherit (stdenv) shell;
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
     templates = {
-      default = template settings;
+      default = environment settings;
       bundle = (pkgs.runCommand "baseline-bundle" {nativeBuildInputs = [pkgs.jq pkgs.perl];} "").drvAttrs;
-      crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
+      crates = lib.mapAttrs (name: _: environment (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;
     config = cargoConfig.build;

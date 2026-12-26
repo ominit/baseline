@@ -95,6 +95,28 @@ def dynamic-package [] {
     nix build --option allow-import-from-derivation false --no-link --print-out-paths .#crate-0009
 }
 
+def dynamic-tools [baseline: path, tmp: path, original: record] {
+    let flake = open --raw flake.lock
+    let copy = $tmp | path join dynamic-tools
+    ^cp -r $baseline $copy
+    chmod -R u+w $copy
+    for file in [baseline-build/src/compile/tests.rs baseline-lock/src/lock/tests.rs] {
+        "\n" | save -a ($copy | path join crates $file)
+    }
+    nix flake lock --override-input baseline $"path:($copy)" --output-lock-file flake.lock
+    let unchanged = units generated $env.PWD
+    assert ($original.plan == $unchanged.plan) 'tool tests invalidated the plan'
+    assert ($original.dependencies == $unchanged.dependencies) 'tool tests invalidated the dependency graph'
+    cache check 'dynamic tool tests' $original $unchanged
+
+    let main = $copy | path join crates baseline-build src main.rs
+    open --raw $main | str replace 'baseline-build: {error}' 'cache probe: {error}' | save -f $main
+    nix flake lock --override-input baseline $"path:($copy)" --output-lock-file flake.lock
+    let changed = units generated $env.PWD
+    cache check 'dynamic builder edit' $original $changed ...($original.graph.dirs | columns)
+    $flake | save -f flake.lock
+}
+
 def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     let dir = $tmp | path join dynamic
     project generate $bin $baseline $dir 0 10 --dynamic
@@ -102,13 +124,19 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     nix fmt -- --quiet Cargo.lock
     assert (not ("baseline.lock" | path exists)) 'dynamic formatter wrote baseline.lock'
     let original = units generated $dir
-    assert ($original.graph == ($locked.graph | reject git inputs)) 'dynamic plan differs from the lock'
-    let shared = {|snapshot| $snapshot.paths | reject checks.treefmt }
-    assert ((do $shared $original) == (do $shared $locked)) 'dynamic units or checks differ from locked ones'
+    cache same-plan $locked $original
+    dynamic-tools $baseline $tmp $original
+
+    let config = open --raw .cargo/config.toml
+    "\n[alias]\nprobe = \"check\"\n" | save -a .cargo/config.toml
+    let alias = units generated $dir
+    assert ($original.plan == $alias.plan) 'cargo alias invalidated an identical plan'
+    assert ($original.dependencies == $alias.dependencies) 'cargo alias invalidated the dependency graph'
+    $config | save -f .cargo/config.toml
     'invalid' | save baseline.lock
     let package = dynamic-package
-    let target = nix-store -q --outputs $locked.paths.packages.crate-0009 | str trim
-    assert ((readlink ($package | str trim) | str trim) == $target) "selected package differs from locked build"
+    let target = nix-store -q --outputs $original.paths.packages.crate-0009 | str trim
+    assert ((readlink ($package | str trim) | str trim) == $target) "selected package differs from generated build"
     let manifest = 'crates/crate-0003/Cargo.toml'
     open --raw $manifest | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --offline --quiet }
@@ -132,6 +160,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     mkdir crates/crate-0009/tests
     '#[test] fn added() {}' | save crates/crate-0009/tests/added.rs
     let added = units generated $dir
+    assert ($added.plan != $files.plan) 'a new integration test reused the old plan'
     assert ('crate-0009 test:added test' in $added.paths.test) 'Cargo did not discover the new integration test'
 }
 
@@ -143,8 +172,7 @@ def dynamic-registry [dir: path] {
     rm baseline.lock
     project enable-dynamic
     let start = units generated $copy
-    let shared = {|snapshot| $snapshot.paths | reject checks.treefmt }
-    assert ((do $shared $start) == (do $shared $expected)) 'dynamic registry units or checks differ from locked ones'
+    cache same-plan $expected $start
     let package = nix eval --raw .#crate-0009.drvPath
     let release = open --raw $start.dependencies.release | from json
     let test = open --raw $start.dependencies.test | from json
