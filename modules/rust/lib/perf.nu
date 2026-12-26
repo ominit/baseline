@@ -106,7 +106,6 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
             if $events == "" { $events = available-events }
             let samples = sample $tmp $crate.sides [$others $test] $events
             if $samples == null {
-                print -e $"  ($test.test) failed"
                 $failed = true
                 continue
             }
@@ -197,7 +196,13 @@ def reading [counts: record, mode: string]: nothing -> record {
 
 def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]: nothing -> any {
     let run = {|index mode|
-        measure $tmp ($sides | get $index) ($tests | get $index) $events $mode
+        let test = $tests | get $index
+        let result = measure $tmp ($sides | get $index) $test $events $mode
+        if $result == null {
+            let side = if $index == 0 { "the comparison revision" } else { "the working copy" }
+            print -e $"  ($test.test) failed in ($side)"
+        }
+        $result
     }
     let old = do $run 0 sections
     if $old == null { return null }
@@ -250,8 +255,9 @@ def verdict [old: list<number>, new: list<number>, format: closure, lower: strin
     let result = if ($score | math abs) < $clear or ($change | math abs) < $smallest {
         "no clear change"
     } else if $change < 0 { $lower } else { $higher }
-    let sign = if $change > 0 { "+" } else { "" }
-    $"(do $format $before) -> (do $format $after) \(($sign)($change | math round --precision 1)%, ($result))"
+    let rounded = $change | math round --precision 1
+    let delta = if $rounded == 0 { "0.0" } else if $rounded > 0 { $"+($rounded)" } else { $rounded }
+    $"(do $format $before) -> (do $format $after) \(($delta)%, ($result))"
 }
 
 def digits [value: number]: nothing -> string {

@@ -51,6 +51,7 @@ in {
 
     results=$(mktemp -d)
     if [ "$5" = sections ]; then
+      export BASELINE_PERF_PROTOCOL=1
       export BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack"
       mkfifo "$BASELINE_PERF_CONTROL" "$BASELINE_PERF_ACK"
       stat+=(-D -1 --control "fifo:$BASELINE_PERF_CONTROL,$BASELINE_PERF_ACK")

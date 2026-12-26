@@ -4,11 +4,13 @@ use std assert
 use project.nu
 use units.nu
 
-const readme = path self ../README.md
+const library = path self ../crates/baseline-perf/src
 
 const work = 'use std::hint::black_box;
 use std::thread;
 use std::time::Duration;
+
+use baseline_perf::section;
 
 fn spin(rounds: u64) {
     assert_ne!((0..rounds).fold(1u64, |sum, value| black_box(sum.wrapping_mul(31) ^ value)), 0);
@@ -69,7 +71,13 @@ def commit [message: string] {
 }
 
 def add-crate [] {
-    mkdir crates/speed/src crates/speed/tests
+    mkdir crates/speed/src crates/speed/tests crates/baseline-perf
+    cp -r $library crates/baseline-perf/src
+    '[package]
+name = "baseline-perf"
+version = "0.1.0"
+edition = "2024"
+' | save crates/baseline-perf/Cargo.toml
     '[package]
 name = "speed"
 version = "0.1.0"
@@ -77,21 +85,23 @@ edition = "2024"
 
 [dependencies]
 crate-0000 = { path = "../crate-0000" }
+
+[dev-dependencies]
+baseline-perf = { path = "../baseline-perf" }
 ' | save crates/speed/Cargo.toml
     '' | save crates/speed/src/lib.rs
     let manifest = open Cargo.toml
-    $manifest | update workspace.members { append 'crates/speed' } | to toml | save -f Cargo.toml
+    $manifest | update workspace.members { append [crates/speed crates/baseline-perf] } | to toml | save -f Cargo.toml
     project relock
 }
 
 def write-tests [--new, --broken] {
-    let section = open --raw $readme | parse -r '(?s)```rust\n(fn section<.*?)```' | first | get capture0
     let added = if $broken {
         '#[test] fn added() { section(|| panic!("broken test")); }'
     } else if $new {
         '#[test] fn added() {}'
     } else { "" }
-    $work + $section + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
+    $work + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
 }
 
 def --wrapped perf [...args: string]: nothing -> record {
@@ -126,6 +136,13 @@ def test [compare: path, --dynamic] {
     let units = units compare $"path:($env.PWD)" $compare
     assert $units.ok $units.report
     nix build --no-link .#checks.x86_64-linux.test-speed
+    let binaries = nix build --no-link --print-out-paths .#checks.x86_64-linux.test-speed.perf | str trim
+    let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test | first | get file
+    let test = $binaries | path join tests $file
+    for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {
+        let result = with-env {BASELINE_PERF_PROTOCOL: $case.protocol} { ^$test --exact setup | complete }
+        assert ($result.exit_code != 0 and ($result.stdout | str contains $"Update the ($case.update)")) $result.stdout
+    }
 
     let result = perf
     assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
@@ -176,6 +193,7 @@ def test [compare: path, --dynamic] {
     let result = perf --against HEAD added
     assert ($result.exit_code == 1 and ($result.stderr | str contains 'broken test')) $result.stderr
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
+    assert ($result.stderr | str contains 'added failed in the working copy') $result.stderr
 }
 
 # Adds performance tests to a generated workspace and checks what `nix run

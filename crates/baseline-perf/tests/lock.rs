@@ -83,7 +83,8 @@ fn plan_workspace_with_git_packages() {
     let root = dir.path().canonicalize().expect("canonical");
     workspace(&root);
     let sources = Sources::read(&root).expect("sources");
-    let planned = plan(&root.join("app"), Some(&sources), &[]).expect("a plan");
+    let app = root.join("app");
+    let planned = baseline_perf::section(|| plan(&app, Some(&sources), &[])).expect("a plan");
     assert_eq!(
         planned["dirs"].as_object().expect("dirs").len(),
         PACKAGES + 1

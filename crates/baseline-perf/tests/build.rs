@@ -99,9 +99,16 @@ fn compile_unit_with_many_dependencies() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let root = dir.path();
     let unit = workspace(root);
-    for index in 0..30 {
-        let out = root.join(format!("out-{index}"));
-        baseline_build::build(&unit, &root.join("host.json"), &out).expect("compiled");
+    let host = root.join("host.json");
+    let outputs: Vec<_> = (0..30)
+        .map(|index| root.join(format!("out-{index}")))
+        .collect();
+    baseline_perf::section(|| {
+        for out in &outputs {
+            baseline_build::build(&unit, &host, out).expect("compiled");
+        }
+    });
+    for out in outputs {
         assert!(out.join("nix-support/baseline-unit.json").is_file());
     }
 }
