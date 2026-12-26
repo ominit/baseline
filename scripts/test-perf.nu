@@ -1,69 +1,13 @@
 #!/usr/bin/env nu
 
 use std assert
+use ../modules/rust/lib/perf-report.nu report
 use project.nu
 use units.nu
 
 const library = path self ../crates/baseline-perf/src
 
-const work = 'use std::hint::black_box;
-use std::thread;
-use std::time::Duration;
-
-use baseline_perf::section;
-
-fn spin(rounds: u64) {
-    assert_ne!((0..rounds).fold(1u64, |sum, value| black_box(sum.wrapping_mul(31) ^ value)), 0);
-}
-
-#[test]
-fn steady() {
-    assert!(!cfg!(debug_assertions));
-    spin(20_000_000);
-}
-
-#[test]
-fn changing() {
-    const BYTES: usize = if NEW { 10_000_000 } else { 40_000_000 };
-    spin(if NEW { 20_000_000 } else { 60_000_000 });
-    assert_eq!(black_box(vec![1u8; BYTES]).iter().map(|byte| u64::from(*byte)).sum::<u64>(), BYTES as u64);
-}
-
-#[test]
-fn setup() {
-    if NEW {
-        thread::sleep(Duration::from_millis(60));
-        black_box(vec![1u8; 20_000_000]);
-    }
-    section(|| thread::sleep(Duration::from_millis(15)));
-}
-
-#[test]
-fn workers() {
-    let work = || thread::spawn(|| spin(12_000_000)).join().unwrap();
-    section(work);
-    if NEW {
-        section(work);
-    }
-}
-
-#[test]
-fn one_side() {
-    let work = || thread::sleep(Duration::from_millis(10));
-    if NEW {
-        thread::sleep(Duration::from_millis(50));
-        section(work);
-    } else {
-        work();
-    }
-}
-
-#[test]
-#[ignore]
-fn ignored() {
-    panic!();
-}
-'
+const work = path self test-perf/speed.rs
 
 def commit [message: string] {
     git add --all
@@ -100,7 +44,7 @@ def write-tests [--new, --broken] {
     } else if $new {
         '#[test] fn added() {}'
     } else { "" }
-    $work + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
+    (open --raw $work) + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
 }
 
 def --wrapped perf [...args: string]: nothing -> record {
@@ -112,6 +56,51 @@ def --wrapped perf [...args: string]: nothing -> record {
 def results [output: string, name: string]: nothing -> string {
     let block = $output | lines | skip until { $in starts-with $"  ($name) " }
     $block | first | append ($block | skip 1 | take while { $in starts-with "    " }) | str join "\n"
+}
+
+def verdicts [] {
+    let old = 1..20 | each { {wall: 1000 cpu: 1000 instructions: 10000 memory: 12800} }
+    let new = 1..20 | each { {wall: 1010 cpu: 1000 instructions: 10009 memory: 12288} }
+    let small = report probe {scope: sections old: $old new: $new} true
+    assert ($small =~ 'wall time.*below threshold') $small
+    assert ($small =~ 'CPU time.*no clear change') $small
+    assert ($small =~ 'instructions.*below threshold') $small
+    assert ($small | str contains '12.5 MiB -> 12.0 MiB (-4.0%, below threshold)') $small
+
+    for case in [
+        [before after verdict];
+        [102400 103424 'below threshold']
+        [12800 13823 'below threshold']
+        [51200 52224 more]
+        [51200 50176 less]
+    ] {
+        let a = $old | update memory $case.before
+        let b = 1..20 | each { {wall: 980 cpu: 1020 instructions: 10010 memory: $case.after} }
+        let output = report probe {scope: sections old: $a new: $b} true
+        assert ($output =~ 'wall time.*faster') $output
+        assert ($output =~ 'CPU time.*more') $output
+        assert ($output =~ 'instructions.*more') $output
+        assert ($output =~ $"memory.*($case.verdict)") $output
+    }
+}
+
+def sections [test: path] {
+    let dir = mktemp -d
+    let control = $dir | path join control
+    let ack = $dir | path join ack
+    try {
+        "ack\n\u{0}ack\n" | save $ack
+        for name in [setup cancelled panicked] {
+            '' | save -f $control
+            let result = with-env {BASELINE_PERF_PROTOCOL: 1 BASELINE_PERF_CONTROL: $control BASELINE_PERF_ACK: $ack} {
+                ^$test --include-ignored --exact $name | complete
+            }
+            assert ($result.exit_code == 0) $result.stdout
+            assert ((open --raw $control) == "enable\ndisable\n") $"unbalanced section: ($name)"
+        }
+    } finally {
+        rm -rf $dir
+    }
 }
 
 def test [compare: path, --dynamic] {
@@ -139,6 +128,7 @@ def test [compare: path, --dynamic] {
     let binaries = nix build --no-link --print-out-paths .#checks.x86_64-linux.test-speed.perf | str trim
     let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test | first | get file
     let test = $binaries | path join tests $file
+    sections $test
     for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {
         let result = with-env {BASELINE_PERF_PROTOCOL: $case.protocol} { ^$test --exact setup | complete }
         assert ($result.exit_code != 0 and ($result.stdout | str contains $"Update the ($case.update)")) $result.stdout
@@ -165,7 +155,7 @@ def test [compare: path, --dynamic] {
     assert ($steady =~ 'whole test' and $steady =~ 'CPU time' and $steady =~ 'memory') $steady
 
     let setup = results $result.stdout setup
-    assert ($setup =~ 'setup \(sections\)' and $setup =~ 'wall time.*no clear change') $setup
+    assert ($setup =~ 'setup \(sections\)' and $setup =~ 'wall time.*(no clear change|below threshold)') $setup
     assert ($setup =~ 'memory.*more') $setup
     let workers = results $result.stdout workers
     assert ($workers =~ 'wall time.*slower' and $workers =~ 'CPU time.*more') $workers
@@ -199,6 +189,7 @@ def test [compare: path, --dynamic] {
 # Adds performance tests to a generated workspace and checks what `nix run
 # .#perf` says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
+    verdicts
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-compare

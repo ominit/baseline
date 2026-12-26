@@ -20,6 +20,7 @@
     const time_test = "${timeTest}"
     const git = "${lib.getExe pkgs.gitMinimal}"
     const system = "${system}"
+    use ${./perf-report.nu} report
     ${builtins.readFile ./perf.nu}
   '';
 in {

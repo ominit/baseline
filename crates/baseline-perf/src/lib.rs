@@ -1,15 +1,53 @@
 use std::env::var_os;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 
 const PROTOCOL: u32 = 1;
 
 pub fn section<T>(work: impl FnOnce() -> T) -> T {
+    let _section = start();
+    work()
+}
+
+pub async fn section_async<F: Future>(work: F) -> F::Output {
+    let _section = start();
+    work.await
+}
+
+struct Section {
+    control: File,
+    ack: BufReader<File>,
+}
+
+fn send(control: &mut File, ack: &mut BufReader<File>, command: &[u8]) -> io::Result<()> {
+    control.write_all(command)?;
+    let mut reply = String::new();
+    ack.read_line(&mut reply)?;
+    match reply.as_str() {
+        "ack\n" | "\0ack\n" => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected perf reply: {reply:?}"),
+        )),
+    }
+}
+
+impl Drop for Section {
+    fn drop(&mut self) {
+        if let Err(error) = send(&mut self.control, &mut self.ack, b"disable\n")
+            && !std::thread::panicking()
+        {
+            panic!("cannot disable perf: {error}");
+        }
+    }
+}
+
+fn start() -> Option<Section> {
     let control = var_os("BASELINE_PERF_CONTROL");
     let ack = var_os("BASELINE_PERF_ACK");
     let version = var_os("BASELINE_PERF_PROTOCOL");
     if control.is_none() && ack.is_none() && version.is_none() {
-        return work();
+        return None;
     }
 
     let runner: u32 = version
@@ -33,17 +71,6 @@ pub fn section<T>(work: impl FnOnce() -> T) -> T {
     let mut ack = BufReader::new(
         File::open(ack.expect("missing BASELINE_PERF_ACK")).expect("cannot open perf ack pipe"),
     );
-    let mut send = |command: &[u8]| {
-        control.write_all(command).expect("cannot control perf");
-        let mut reply = String::new();
-        ack.read_line(&mut reply).expect("cannot read perf reply");
-        assert!(
-            matches!(reply.as_str(), "ack\n" | "\0ack\n"),
-            "unexpected perf reply: {reply:?}"
-        );
-    };
-    send(b"enable\n");
-    let result = work();
-    send(b"disable\n");
-    result
+    send(&mut control, &mut ack, b"enable\n").expect("cannot enable perf");
+    Some(Section { control, ack })
 }
