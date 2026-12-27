@@ -13,24 +13,33 @@ export def snapshot [] {
     {graph: (open --raw baseline.lock | from json) paths: (units paths $env.PWD)}
 }
 
-def build-inputs [paths: record] {
+def build-inputs [paths: record, --dynamic] {
     let groups = $paths | reject checks
     let drvs = nix derivation show ...($groups | values | each { values } | flatten | uniq) | from json | get derivations
     let specs = $groups | items {|group, members|
         $members | items {|name, path|
             let drv = $drvs | get ($path | path basename)
-            assert ('path' in $drv.outputs.out) $"($name) has no input-addressed output"
-            {key: $"($group) ($name)" env: $drv.env}
+            if not $dynamic or $group in [test tests] {
+                assert ('path' in $drv.outputs.out) $"($name) has no input-addressed output"
+            }
+            let attrs = $drv.env | reject out
+            let inputs = if 'hashAlgo' in $drv.outputs.out {
+                assert ($group == 'release' and ($name ends-with ' lib') and $name !~ '@') $"unexpected CA unit: ($name)"
+                $attrs | reject outputs compileLog | update unit {|row| $row.unit | from json | reject metadata compileLog | to json -r }
+            } else { $attrs }
+            {key: $"($group) ($name)" path: $path env: $inputs}
         }
     } | flatten | sort-by key
-    let json = $specs | to json -r | str replace -ar '/[a-z0-9]{32}-baseline-build-' '/baseline-build-'
-    $specs | reduce -f $json {|spec, text| $text | str replace -a $spec.env.out $spec.key }
+    let expr = '{ paths }: { outputs = builtins.map (path: builtins.outputOf (builtins.storePath path) "out") (builtins.fromJSON paths); }'
+    let outputs = nix eval --impure --json --expr $expr --argstr paths ($specs.path | to json -r) outputs | from json
+    let json = $specs | reject path | to json -r | str replace -ar '/[a-z0-9]{32}-baseline-build-' '/baseline-build-'
+    $outputs | zip $specs.key | reduce -f $json {|pair, text| $text | str replace -a $pair.0 $pair.1 }
 }
 
 export def same-plan [locked: record, generated: record] {
     assert ($generated.graph == ($locked.graph | reject git inputs)) 'dynamic plan differs from the lock'
     assert (($generated.paths.checks | reject treefmt) == ($locked.paths.checks | reject treefmt)) 'dynamic checks differ from locked ones'
-    assert ((build-inputs $generated.paths) == (build-inputs $locked.paths)) 'dynamic unit or bundle inputs differ from locked ones'
+    assert ((build-inputs $generated.paths --dynamic) == (build-inputs $locked.paths)) 'dynamic unit or bundle inputs differ from locked ones'
 }
 
 def package [key: string] {

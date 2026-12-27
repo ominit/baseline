@@ -391,6 +391,11 @@ fn normalize_arg(arg: &Arg, paths: &Paths) -> Option<String> {
         Arg::Input(value) => Some(paths.normalize(value)),
         Arg::Option(name, _) if IGNORED_OPTIONS.contains(&name.as_str()) => None,
         Arg::Option(name, value)
+            if name == "--remap-path-prefix" && value == "/workspace=/workspace" =>
+        {
+            None
+        }
+        Arg::Option(name, value)
             if name == "-C"
                 && IGNORED_CODEGEN
                     .iter()

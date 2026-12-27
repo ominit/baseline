@@ -98,6 +98,8 @@ pub struct Unit {
     pub package: String,
     pub mode: Mode,
     pub entry: Value,
+    pub metadata: Option<String>,
+    pub compile_log: Option<PathBuf>,
     pub profile_name: String,
     pub profile: Value,
     /// The package's directory.
@@ -162,6 +164,8 @@ impl Unit {
             manifest: Manifest::read(&dir)?,
             package,
             mode,
+            metadata: spec["metadata"].as_str().map(str::to_owned),
+            compile_log: path(&spec["compileLog"]),
             profile_name,
             profile: spec["profile"].clone(),
             dir,

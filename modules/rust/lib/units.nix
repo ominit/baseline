@@ -14,6 +14,7 @@
   stale,
   patches,
   perf,
+  dynamic ? false,
   cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
@@ -126,8 +127,18 @@
     makeUnit = key: entry: let
       package = packageOf key;
       attrs = crateTemplates.${nameOf package} or defaultTemplate;
+      contentAddressed =
+        dynamic
+        && name == "release"
+        && primary ? ${package}
+        && key == "${package} lib"
+        && lib.all (kind: builtins.elem kind ["lib" "rlib"]) (entry.crateTypes or ["lib"]);
     in
       derivation (attrs
+        // lib.optionalAttrs contentAddressed {
+          __contentAddressed = true;
+          outputs = ["out" "compileLog"];
+        }
         // {
           name = lib.strings.sanitizeDerivationName key;
           unit = builtins.toJSON (
@@ -137,6 +148,10 @@
               inherit (sources.${package}) dir root;
               primary = primary ? ${package};
               deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
+            }
+            // lib.optionalAttrs contentAddressed {
+              metadata = builtins.substring 0 16 (builtins.hashString "sha256" (builtins.toJSON {inherit key entry;}));
+              compileLog = builtins.placeholder "compileLog";
             }
             // lib.optionalAttrs (lib.hasSuffix " doctest" key) {
               scripts = map (run: "${units.${run}}") runs;
@@ -170,12 +185,12 @@
       };
     log =
       bundle "baseline-${name}.log" {
-        units = lib.concatLines (map toString (builtins.attrValues units));
-        passAsFile = ["units"];
+        logs = lib.concatLines (map (unit: toString (unit.compileLog or "${unit}/nix-support/baseline-log")) (builtins.attrValues units));
+        passAsFile = ["logs"];
       } ''
-        while read -r unit; do
-          cat "$unit/nix-support/baseline-log"
-        done < "$unitsPath" > "$out"
+        while read -r log; do
+          cat "$log"
+        done < "$logsPath" > "$out"
       ''
       // {byKey = units;};
   };

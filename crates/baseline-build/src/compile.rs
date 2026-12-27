@@ -369,7 +369,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
     let target = unit.target()?;
     let deps = Dep::read(&unit.deps)?;
     let test = unit.mode == Mode::Test;
-    let hash = info::hash(out);
+    let hash = unit.metadata.clone().unwrap_or_else(|| info::hash(out));
     let crate_name = target.crate_name();
     let profile = &unit.profile;
 
@@ -419,6 +419,12 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         Some(lto) => strings(lto),
         None => vec!["embed-bitcode=no".to_owned()],
     };
+    if unit.metadata.is_some() {
+        rustc.arg(format!(
+            "--remap-path-prefix={}=/workspace",
+            rustc.cwd.display()
+        ));
+    }
     rustc.args(codegen_args(profile, &lto)?);
     rustc.args(unit.manifest.lint_flags.iter().cloned());
     rustc.args(strings(&profile["rustflags"]));
@@ -568,7 +574,11 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         "toLink": to_link,
         "testEnv": env,
     });
-    info::write(out, &info, &line)
+    let line = match (&unit.metadata, &unit.root) {
+        (Some(_), Some(root)) => line.replace(root.to_string_lossy().as_ref(), "/workspace"),
+        _ => line,
+    };
+    info::write(unit, out, &info, &line)
 }
 
 /// Runs the doctests of a library with rustdoc, passing what cargo passes.
@@ -647,5 +657,5 @@ pub fn doctest(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
         "name": target.name,
         "crateName": crate_name,
     });
-    info::write(out, &info, &line)
+    info::write(unit, out, &info, &line)
 }

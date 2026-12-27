@@ -128,5 +128,5 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     info["kind"] = "run".into();
     info["outDir"] = out_dir.to_string_lossy().into_owned().into();
     info["links"] = unit.manifest.links.clone().into();
-    info::write(out, &info, &line)
+    info::write(unit, out, &info, &line)
 }

@@ -32,6 +32,7 @@ let
       stores = lib.mapAttrs (_: src: builtins.appendContext src.store src.context) (saved.stores or {});
     };
     inherit lib pkgs;
+    dynamic = true;
     templates.default = template params.templates.default;
     templates.bundle = template params.templates.bundle;
     templates.crates = lib.mapAttrs (_: template) params.templates.crates;

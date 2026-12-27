@@ -29,13 +29,14 @@ def test [--dynamic] {
     $"\nconst _: &str = \"(random uuid)\";\n" | save --append $file
     let edited = report
     assert ($edited | str contains $"source: ($file)")
-    assert ($edited | str contains 'release: 7 of 27 changed (7 would build)')
+    let pending = if $dynamic { 'deferred' } else { 'would build' }
+    assert ($edited | str contains $"release: 7 of 27 changed \(7 ($pending)\)")
     assert ($edited | str contains 'dependent units: 6 in crate-0005, crate-0006, crate-0007, crate-0008')
     assert ($edited | str contains 'test: 18 of 44 changed')
     assert ($edited | str contains 'clippy, doc, treefmt')
     nix build --no-link .#crate-0003
     let built = report
-    assert ($built | str contains 'release: 7 of 27 changed (1 local, 6 would build)')
+    assert ($built | str contains $"release: 7 of 27 changed \(1 local, 6 ($pending)\)")
     $original | save -f $file
 
     let member = 'crates/crate-0009/Cargo.toml'

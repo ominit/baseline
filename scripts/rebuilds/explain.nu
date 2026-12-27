@@ -78,8 +78,7 @@ def unit [old: record, new: record, drvs: record] {
         (environment $old $new $drvs)
     ] | compact
     let src = if $a.dir != $b.dir { sources $old $new $drvs }
-    let parents = $b.deps | values | append ($b.scripts? | default [])
-    {reasons: $reasons src: $src parents: $parents}
+    {reasons: $reasons src: $src parents: $new.drvs}
 }
 
 def check [old: record, new: record, drvs: record] {
@@ -108,24 +107,23 @@ def dependents [roots: list<string>, rows: table] {
     loop {
         let paths = $reached
         let next = $rows | where {|row|
-            $row.out not-in $paths and ($row.parents | any { $in in $paths })
+            $row.drv not-in $paths and ($row.parents | any { $in in $paths })
         }
         if ($next | is-empty) { break }
-        $reached = $reached | append $next.out
+        $reached = $reached | append $next.drv
     }
-    $rows | where out in $reached | get key
+    $rows | where drv in $reached | get key
 }
 
 export def causes [changes: table, drvs: record] {
-    let outputs = $changes.after | compact | each {|path| $drvs | get $path | get env.out }
+    let paths = $changes.after | compact
     let rows = $changes | each {|row|
         let info = details $row $drvs
-        let out = if $row.after != null { $drvs | get $row.after | get env.out }
-        let parents = $info.parents | where { $in in $outputs }
+        let parents = $info.parents | where { $in in $paths }
         let reasons = if $info.src == null and ($info.reasons | is-empty) and ($parents | is-empty) {
             ["other derivation inputs"]
         } else { $info.reasons }
-        {key: $row.key out: $out parents: $parents reasons: $reasons src: $info.src}
+        {key: $row.key drv: $row.after parents: $parents reasons: $reasons src: $info.src}
     }
     let indirect = $rows | where { $in.src == null and ($in.reasons | is-empty) }
     $rows | where { $in.src != null or ($in.reasons | is-not-empty) }
@@ -133,10 +131,10 @@ export def causes [changes: table, drvs: record] {
         let source = if $pair.src != null { files $pair.src }
         $pair.items | each {|item|
             let reason = $item.reasons | prepend [$source] | compact | str join "; "
-            {reason: $reason key: $item.key out: $item.out}
+            {reason: $reason key: $item.key drv: $item.drv}
         }
     } | flatten | group-by --to-table reason | each {|cause|
-        let users = dependents ($cause.items.out | compact) $indirect
+        let users = dependents ($cause.items.drv | compact) $indirect
         {reason: $cause.reason keys: $cause.items.key users: $users}
     }
 }

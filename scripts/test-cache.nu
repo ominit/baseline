@@ -95,6 +95,44 @@ def dynamic-package [] {
     nix build --option allow-import-from-derivation false --no-link --print-out-paths .#crate-0009
 }
 
+def output [drv: path, name: string = "out"] {
+    nix build --option allow-import-from-derivation false --no-link --print-out-paths $"($drv)^($name)" | str trim
+}
+
+def dynamic-library [original: record] {
+    let binary = 'crate-0001 bin:crate-0001-b0'
+    let before = $original.paths.release | get $binary
+    let built = output $before
+    let tests = 'crates/crate-0000/src/tests.rs'
+    let lib = 'crates/crate-0000/src/lib.rs'
+    let readme = 'crates/crate-0000/README.md'
+    let old_tests = open --raw $tests
+    let old_lib = open --raw $lib
+    try {
+        "\nconst _: u8 = 1;\n" | save -a $tests
+        let edited = (units generated $env.PWD).paths.release | get $binary
+        assert ($edited != $before) 'test edit did not reach the release graph'
+        assert ((output $edited) == $built) 'unchanged library invalidated a downstream binary'
+
+        'readme' | save $readme
+        let with_readme = (units generated $env.PWD).paths.release
+        let log = output ($with_readme | get 'crate-0000 lib') compileLog
+        assert ((open --raw $log) | str contains 'CARGO_PKG_README=README.md') 'compiler log missed the README'
+        assert ((output ($with_readme | get $binary)) == $built) 'compiler log invalidated a downstream binary'
+
+        "\npub const PROBE: &str = env!(\"CARGO_PKG_README\");\n" | save -a $lib
+        let changed = output ((units generated $env.PWD).paths.release | get $binary)
+        assert ($changed != $built) 'changed library reused a downstream binary'
+        rm $readme
+        let removed = output ((units generated $env.PWD).paths.release | get $binary)
+        assert ($removed != $changed) 'a library that reads CARGO_PKG_README reused a stale binary'
+    } finally {
+        rm -f $readme
+        $old_tests | save -f $tests
+        $old_lib | save -f $lib
+    }
+}
+
 def dynamic-tools [baseline: path, tmp: path, original: record] {
     let flake = open --raw flake.lock
     let copy = $tmp | path join dynamic-tools
@@ -126,6 +164,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     let original = units generated $dir
     cache same-plan $locked $original
     dynamic-tools $baseline $tmp $original
+    dynamic-library $original
 
     let config = open --raw .cargo/config.toml
     "\n[alias]\nprobe = \"check\"\n" | save -a .cargo/config.toml
@@ -135,7 +174,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
     $config | save -f .cargo/config.toml
     'invalid' | save baseline.lock
     let package = dynamic-package
-    let target = nix-store -q --outputs $original.paths.packages.crate-0009 | str trim
+    let target = output $original.paths.packages.crate-0009
     assert ((readlink ($package | str trim) | str trim) == $target) "selected package differs from generated build"
     let manifest = 'crates/crate-0003/Cargo.toml'
     open --raw $manifest | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest

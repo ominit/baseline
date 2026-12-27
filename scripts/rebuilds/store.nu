@@ -11,6 +11,7 @@ def inspect [paths: list<string>]: nothing -> record {
                 path: ($store | path join $item.path)
                 drv: {
                     env: $item.drv.env
+                    out: (if 'path' in $item.drv.outputs.out { $item.drv.env.out } else { "" })
                     drvs: ($inputs.drvs | columns | each {|name| $store | path join $name })
                     sources: ($inputs.srcs | each {|name| $store | path join $name })
                 }
@@ -28,7 +29,7 @@ export def read [changes: table]: nothing -> record {
 
 export def status [drvs: record, paths: list<string>]: nothing -> record {
     if ($paths | is-empty) { return {} }
-    let outputs = $paths | uniq | each {|path| {path: $path out: ($drvs | get $path | get env.out)} }
+    let outputs = $paths | uniq | each {|path| {path: $path out: ($drvs | get $path | get out)} }
     let missing = perf invalid-paths ($outputs.out | where { $in != "" })
     let plan = $outputs | where out in $missing | get path | chunks 500 | each {|batch|
         let result = nix build --dry-run --no-link --log-format raw ...($batch | each { $in + "^out" }) | complete
@@ -42,7 +43,8 @@ export def status [drvs: record, paths: list<string>]: nothing -> record {
     } | flatten
     $outputs | each {|item|
         let action = if $item.out == "" {
-            "deferred"
+            let info = nix path-info --offline $"($item.path)^out" | complete
+            if $info.exit_code == 0 { "local" } else { "deferred" }
         } else if $item.out not-in $missing {
             "local"
         } else if $item.path in $plan {

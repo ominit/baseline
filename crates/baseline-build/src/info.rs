@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::invalid;
+use crate::unit::Unit;
 
 const INFO: &str = "nix-support/baseline-unit.json";
 const LOG: &str = "nix-support/baseline-log";
@@ -68,10 +69,11 @@ impl Dep {
 
 /// Records what dependents need to know about a unit, and the line `cargo -vv` would print for
 /// the process that built it.
-pub fn write(out: &Path, info: &Value, line: &str) -> io::Result<()> {
+pub fn write(unit: &Unit, out: &Path, info: &Value, line: &str) -> io::Result<()> {
     fs::create_dir_all(out.join("nix-support"))?;
     fs::write(out.join(INFO), info.to_string())?;
-    fs::write(out.join(LOG), format!("{line}\n"))
+    let log = unit.compile_log.clone().unwrap_or_else(|| out.join(LOG));
+    fs::write(log, format!("{line}\n"))
 }
 
 /// A hash that's different for every output, for the names of the files a unit writes.

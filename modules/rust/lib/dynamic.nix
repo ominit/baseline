@@ -46,7 +46,7 @@
     baselineBuilder = unitInputs.builder;
     registrySourceFile = ./registry-source.nix;
   };
-  instantiate = "nix-instantiate --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
+  instantiate = "nix-instantiate --extra-experimental-features ca-derivations --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
   paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
   sources = lib.genAttrs paths (path: serialize (unitInputs.localSource path));
   memberSources = import ./member-source.nix {
