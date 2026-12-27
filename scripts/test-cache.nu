@@ -293,6 +293,7 @@ def test [baseline: path, tmp: path, --dynamic] {
     let users = $original.graph.release.units | transpose key entry
     assert ($users | all { ($in.key starts-with 'crate-0009 ') or 'crate-0009 lib' not-in ($in.entry.deps? | default []) }) 'expected a leaf crate'
     assert (($users | where { 'crate-0003 lib' in ($in.entry.deps? | default []) } | length) > 2) 'expected a shared dependency'
+    assert (($users | where { 'crate-0004 lib' in ($in.entry.deps? | default []) } | get key) == ['crate-0005 lib']) 'expected a single consumer'
     'unrelated' | save NOTES
     cache check 'unrelated workspace file' $original (cache snapshot)
     let everything = $original.graph.dirs | columns

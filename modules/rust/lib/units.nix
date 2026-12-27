@@ -118,6 +118,11 @@
 
   graph = name: let
     primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
+    crossPackageDeps = key: let
+      package = packageOf key;
+    in
+      builtins.filter (dep: packageOf dep != package) (dependencies name key);
+    consumed = lib.genAttrs (lib.concatMap crossPackageDeps (builtins.attrNames data.${name}.units)) (_: true);
     doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
     runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
     independent =
@@ -132,6 +137,7 @@
         && name == "release"
         && primary ? ${package}
         && key == "${package} lib"
+        && consumed ? ${key}
         && lib.all (kind: builtins.elem kind ["lib" "rlib"]) (entry.crateTypes or ["lib"]);
     in
       derivation (attrs

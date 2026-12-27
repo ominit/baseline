@@ -23,8 +23,10 @@ def build-inputs [paths: record, --dynamic] {
                 assert ('path' in $drv.outputs.out) $"($name) has no input-addressed output"
             }
             let attrs = $drv.env | reject out
-            let inputs = if 'hashAlgo' in $drv.outputs.out {
-                assert ($group == 'release' and ($name ends-with ' lib') and $name !~ '@') $"unexpected CA unit: ($name)"
+            let ca = 'hashAlgo' in $drv.outputs.out
+            let expected = $dynamic and $group == 'release' and $name in ['crate-0000 lib' 'crate-0002 lib' 'crate-0004 lib']
+            assert ($ca == $expected) $"expected CA=($expected) for ($group) ($name)"
+            let inputs = if $ca {
                 $attrs | reject outputs compileLog | update unit {|row| $row.unit | from json | reject metadata compileLog | to json -r }
             } else { $attrs }
             {key: $"($group) ($name)" path: $path env: $inputs}
