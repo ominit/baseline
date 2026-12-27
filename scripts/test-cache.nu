@@ -1,18 +1,15 @@
 #!/usr/bin/env nu
 
 use std assert
+use build-stats.nu
 use cache.nu
-use perf.nu
+use cache-benchmark.nu
 use project.nu
 use units.nu
 
 const code = [clippy doc treefmt]
 const manifests = [clippy deny doc treefmt]
 const dependencies = [clippy clippy-dependencies deny doc doc-dependencies treefmt]
-
-def edited-paths [member: string] {
-    (cache edit $"crates/($member)/src/lib.rs").paths
-}
 
 def formatter [] {
     let expected = open --raw baseline.lock
@@ -99,6 +96,25 @@ def output [drv: path, name: string = "out"] {
     nix build --option allow-import-from-derivation false --no-link --print-out-paths $"($drv)^($name)" | str trim
 }
 
+def build-timing [release: record] {
+    let library = $release | get 'crate-0000 lib'
+    let binary = $release | get 'crate-0009 bin:crate-0009-b0'
+    let events = [
+        {id: 1 action: start type: 105 at: 1sec fields: [$library]}
+        {id: 2 action: start type: 105 at: 2sec fields: [$binary]}
+        {id: 1 action: stop at: 3sec}
+        {id: 3 action: start type: 109 at: 4sec fields: []}
+        {id: 2 action: stop at: 5sec}
+        {id: 3 action: stop at: 6sec}
+    ]
+    let result = build-stats summarize 8sec $events
+    assert ($result.stats.compilations == 2)
+    assert ($result.stats.compiling == 4sec)
+    assert ($result.stats."cache only" == 1sec)
+    assert ($result.stats."other wall" == 3sec)
+    assert (($result.times | values | math sum) == 5sec)
+}
+
 def dynamic-library [original: record] {
     let binary = 'crate-0001 bin:crate-0001-b0'
     let before = $original.paths.release | get $binary
@@ -155,14 +171,16 @@ def dynamic-tools [baseline: path, tmp: path, original: record] {
     $flake | save -f flake.lock
 }
 
-def dynamic [baseline: path, bin: path, tmp: path, locked: record] {
+def dynamic [baseline: path, bin: path, tmp: path, locked: record, --runs: int] {
     let dir = $tmp | path join dynamic
     project generate $bin $baseline $dir 0 10 --dynamic
     cd $dir
+    if $runs != null { print (cache-benchmark $runs | table --index false) }
     nix fmt -- --quiet Cargo.lock
     assert (not ("baseline.lock" | path exists)) 'dynamic formatter wrote baseline.lock'
     let original = units generated $dir
     cache same-plan $locked $original
+    build-timing $original.paths.release
     dynamic-tools $baseline $tmp $original
     dynamic-library $original
 
@@ -338,31 +356,6 @@ helper = { path = "../../helper" }
     if $dynamic { dynamic-registry $tmp }
 }
 
-def build [paths: record] {
-    let drvs = $paths.packages | values | each { $in + '^*' }
-    let result = nix build --no-link ...$drvs | complete
-    if $result.exit_code != 0 { error make {msg: $result.stderr} }
-}
-
-def benchmark [runs: int] {
-    let system = nix eval --raw --impure --expr builtins.currentSystem
-    let manifest = open --raw Cargo.toml
-    build (units paths $env.PWD)
-    let samples = 1..$runs | each {
-        $manifest + $"\n[workspace.metadata]\nprobe = \"(random uuid)\"\n" | save -f Cargo.toml
-        let stats = perf eval-stats $env.PWD $system
-        let clean = units paths $env.PWD
-        let full = timeit { build $clean }
-        let edits = [crate-0009 crate-0003] | each {|member|
-            let paths = edited-paths $member
-            timeit { build $paths }
-        }
-        $stats | merge {clean: $full leaf: $edits.0 shared: $edits.1}
-    }
-    $manifest | save -f Cargo.toml
-    print (perf medians $samples)
-}
-
 def main [--perf, --runs: int = 3, --dynamic] {
     assert ($runs > 0) "--runs must be positive"
     let root = $env.FILE_PWD | path dirname
@@ -375,8 +368,11 @@ def main [--perf, --runs: int = 3, --dynamic] {
         project generate $bin $baseline $dir 0 10
         do {
             cd $dir
-            if $dynamic { dynamic $baseline $bin $tmp (cache snapshot) }
-            if $perf { benchmark $runs }
+            if $dynamic {
+                dynamic $baseline $bin $tmp (cache snapshot) --runs (if $perf { $runs })
+            } else if $perf {
+                print (cache-benchmark $runs | table --index false)
+            }
             test $baseline $tmp --dynamic=$dynamic
         }
     } finally {

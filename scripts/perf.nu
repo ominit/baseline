@@ -1,6 +1,9 @@
+use build-stats.nu
+use units.nu
+
 export def drv-paths [flake: string, system: string]: nothing -> table<name: string, drv: string> {
     [packages checks] | each {|output|
-        let result = nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#($output).($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+        let result = nix eval --json --option allow-import-from-derivation false --no-write-lock-file --option eval-cache false $"($flake)#($output).($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
         if $result.exit_code != 0 {
             error make {msg: $"evaluating ($output) of ($flake) failed:\n($result.stderr)"}
         }
@@ -24,68 +27,77 @@ def matching [rows: table, column: string, values: list<string>, --invert]: noth
     $rows | join --left $marks $column | where {|row| ($row.matched? == true) != $invert } | reject --optional matched
 }
 
-def closure [drvs: list<string>]: nothing -> table<drv: string, paths: list<string>, inputs: list<string>> {
-    if ($drvs | is-empty) {
-        return []
-    }
+def closure [flake: string, system: string, link: path] {
+    let outputs = drv-paths $flake $system | get drv
+    let units = units rebuilds $flake $link | reject checks | values | each { values } | flatten
+    let drvs = $outputs | append $units | uniq
     ^nix derivation show --recursive ...$drvs | from json | get derivations | transpose drv info
     | where {|row|
         let outputs = $row.info.outputs | values
         let fixed = $outputs | any {|output| ($output | get --optional hash) != null }
-        not $fixed and ($outputs | all {|output| ($output | get --optional path) != null })
+        not $fixed
     }
     | each {|row|
         {
             drv: (store-path $row.drv)
-            paths: ($row.info.outputs | values | each {|output| store-path $output.path })
+            path: ($row.info.outputs | values | get -o path | compact | each { store-path $in } | get -o 0)
             inputs: ($row.info.inputs.drvs | columns | each {|name| store-path $name })
         }
     }
 }
 
-def project-built [drvs: table<drv: string, paths: list<string>, inputs: list<string>>]: nothing -> table<drv: string, inputs: list<string>> {
-    if ($drvs | is-empty) {
-        return []
+def warm [changed: table] {
+    let result = ^nix build --option allow-import-from-derivation false --no-link --keep-going --json ...($changed.drv | each { $in + "^*" }) | complete
+    if $result.exit_code == 0 { return ($result.stdout | from json) }
+
+    let missing = invalid-paths ($changed.path | compact)
+    let valid = $changed | each {|row|
+        if $row.path == null {
+            let info = nix path-info --offline $"($row.drv)^out" | complete
+            if $info.exit_code == 0 { {drvPath: $row.drv outputs: {out: ($info.stdout | str trim)}} }
+        } else if $row.path not-in $missing {
+            {drvPath: $row.drv outputs: {out: $row.path}}
+        }
     }
-    let firsts = $drvs | each {|row| {drv: $row.drv path: ($row.paths | first)} }
-    let uncached = invalid-paths --store https://cache.nixos.org ($firsts | get path)
-    let cached = matching $firsts path $uncached --invert | get drv
-    let upstream = if ($cached | is-empty) { [] } else { ^nix-store --query --requisites ...$cached | lines }
-    let built = matching $drvs drv $upstream --invert
-    if ($built | is-empty) {
-        return []
-    }
-    ^nix build --no-link --keep-going ...($built | each {|row| $row.drv + "^*" }) | complete | ignore
-    let outputs = $built | each {|row| $row.paths | each {|path| {drv: $row.drv path: $path} } } | flatten
-    let failed = matching $outputs path (invalid-paths ($outputs | get path)) | get drv
-    let valid = matching $built drv $failed --invert
-    if ($valid | is-empty) {
-        return []
-    }
-    let order = ^nix-store --query --requisites ...($valid | get drv) | lines | wrap drv
-    $order | join $valid drv | select drv inputs
+    let failed = ($changed | length) - ($valid | length)
+    if $failed == 0 or ($valid | is-empty) { error make {msg: $result.stderr} }
+    print -e $"Failed derivations excluded from the build benchmark: ($failed)"
+    $valid
 }
 
-def build-times [drvs: list<string>]: nothing -> record {
-    if ($drvs | is-empty) {
-        return {}
-    }
-    let events = ^nix build --rebuild --keep-going --no-link --log-format internal-json ...($drvs | each { $in + "^*" }) o+e>| lines
-    | each {|line| {time: (date now) line: $line} }
-    | where {|event| $event.line starts-with "@nix " }
-    | each {|event| $event.line | str substring 5.. | from json | insert time $event.time }
-    | where {|message| $message.action in [start stop] }
-    | each {|message| {id: $message.id action: $message.action type: ($message.type? | default 0) drv: ($message.fields?.0? | default "") time: $message.time} }
-    let stops = $events | where action == "stop" | select id time | rename id stop
-    $events | where action == "start" and type == 105 | join $stops id | reduce --fold {} {|event, times|
-        $times | upsert $event.drv ($event.stop - $event.time)
-    }
+def resolved-drvs [outputs: table] {
+    if ($outputs | is-empty) { return {} }
+    let trace = nix store build-trace info --offline --json ...($outputs.drvPath | each { $in + "^*" }) | complete
+    if $trace.exit_code != 0 { error make {msg: $trace.stderr} }
+    let by_output = $trace.stdout | from json | where { $in.key? != null }
+        | each {|row| [(store-path $row.value.outPath) (store-path $row.key.drvPath)] } | into record
+    $outputs | each {|row|
+        let path = $row.outputs.out? | default ($row.outputs | values | first)
+        [$row.drvPath ($by_output | get $path)]
+    } | into record
 }
 
-def critical-path [graph: table<drv: string, inputs: list<string>>, times: record]: nothing -> duration {
+def project-built [drvs: table] {
+    if ($drvs | is-empty) { return [] }
+    let known = $drvs | where path != null
+    let upstream = if ($known | is-empty) { [] } else {
+        let uncached = invalid-paths --store https://cache.nixos.org $known.path
+        let cached = matching $known path $uncached --invert | get drv
+        if ($cached | is-empty) { [] } else { ^nix-store --query --requisites ...$cached | lines }
+    }
+    let changed = matching $drvs drv $upstream --invert
+    if ($changed | is-empty) { return [] }
+    let outputs = warm $changed
+    let deferred = $changed | where path == null | get drv
+    let resolved = resolved-drvs ($outputs | where drvPath in $deferred)
+    let order = ^nix-store --query --requisites ...$outputs.drvPath | lines | wrap drv
+    $order | join $changed drv | select drv inputs | insert rebuild {|row| $resolved | get -o $row.drv | default $row.drv }
+}
+
+def critical-path [graph: table, times: record]: nothing -> duration {
     let finish = $graph | reduce --fold {} {|node, finish|
         let start = $node.inputs | each {|input| $finish | get --optional $input | default 0sec } | append 0sec | math max
-        $finish | insert $node.drv ($start + ($times | get --optional $node.drv | default 0sec))
+        $finish | insert $node.drv ($start + ($times | get $node.rebuild))
     }
     $finish | values | append 0sec | math max
 }
@@ -96,7 +108,7 @@ export def eval-stats [flake: string, system: string]: nothing -> record {
         let file = $tmp | path join stats.json
         let rss = $tmp | path join rss
         let result = with-env {NIX_SHOW_STATS: "1" NIX_SHOW_STATS_PATH: $file} {
-            ^time -f '%M' -o $rss nix eval --json --no-write-lock-file --option eval-cache false $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
+            ^time -f '%M' -o $rss nix eval --json --option allow-import-from-derivation false --no-write-lock-file --option eval-cache false $"($flake)#checks.($system)" --apply 'builtins.mapAttrs (_: drv: drv.drvPath)' | complete
         }
         if $result.exit_code != 0 {
             error make {msg: $"evaluating checks of ($flake) failed:\n($result.stderr)"}
@@ -125,9 +137,15 @@ export def medians [samples: table]: nothing -> record {
 # baselines and that cache.nixos.org doesn't have, and reports their summed
 # build time and the longest chain of them.
 export def measure [flakes: list<string>, system: string, runs: int, --builds]: nothing -> table {
+    if $runs < 1 { error make {msg: "--runs must be positive"} }
     let graphs = if $builds {
-        let closures = $flakes | each {|flake| closure (drv-paths $flake $system | get drv) }
-        [0 1] | each {|index| project-built (matching ($closures | get $index) drv ($closures | get (1 - $index) | get drv) --invert) }
+        let tmp = mktemp -d
+        try {
+            let closures = [0 1] | each {|i| closure ($flakes | get $i) $system ($tmp | path join ($i | into string)) }
+            [0 1] | each {|i| project-built (matching ($closures | get $i) drv ($closures | get (1 - $i) | get drv) --invert) }
+        } finally {
+            rm -rf $tmp
+        }
     } else {
         [[] []]
     }
@@ -136,8 +154,10 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
             let graph = $graphs | get $index
             let sample = eval-stats ($flakes | get $index) $system | insert index $index
             if $builds {
-                let times = build-times ($graph | get --optional drv | default [])
-                $sample | insert build ($times | values | append 0sec | math sum) | insert "critical path" (critical-path $graph $times)
+                let targets = $graph | get -o rebuild | default [] | uniq | each { $in + "^*" }
+                let result = build-stats measure $targets --rebuild
+                $sample | merge $result.stats | insert build ($result.times | values | append 0sec | math sum)
+                | insert "critical path" (critical-path $graph $result.times)
             } else {
                 $sample
             }
@@ -150,7 +170,7 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
     }
 }
 
-def round [value: any]: nothing -> any {
+export def round [value: any]: nothing -> any {
     if ($value | describe) == duration { ($value / 1ms | math round) * 1ms } else { $value }
 }
 
