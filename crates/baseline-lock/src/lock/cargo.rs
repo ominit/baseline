@@ -42,15 +42,22 @@ pub fn read(text: &str) -> io::Result<Vec<Locked>> {
         .collect()
 }
 
-/// The URL and revision Nix fetches a git source from: the `rev` query parameter if there is one,
-/// else the commit after `#`.
-pub fn git_checkout(source: &str) -> Option<(String, String)> {
-    let source = source.strip_prefix("git+")?;
-    let (source, commit) = source.split_once('#').unwrap_or((source, ""));
-    let (url, query) = source.split_once('?').unwrap_or((source, ""));
-    let rev = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("rev="))
-        .unwrap_or(commit);
-    (!rev.is_empty()).then(|| (url.to_owned(), rev.to_owned()))
+pub struct GitCheckout<'a> {
+    pub url: &'a str,
+    pub commit: &'a str,
+    pub requested_rev: Option<&'a str>,
 }
+
+pub fn git_checkout(source: &str) -> Option<GitCheckout<'_>> {
+    let (source, commit) = source.strip_prefix("git+")?.split_once('#')?;
+    let (url, query) = source.split_once('?').unwrap_or((source, ""));
+    let requested_rev = query.split('&').find_map(|pair| pair.strip_prefix("rev="));
+    (!commit.is_empty()).then_some(GitCheckout {
+        url,
+        commit,
+        requested_rev,
+    })
+}
+
+#[cfg(test)]
+mod tests;

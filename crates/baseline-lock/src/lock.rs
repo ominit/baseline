@@ -168,23 +168,53 @@ fn unit_graph(root: &Path, sources: Option<&Sources>, args: &[&str]) -> io::Resu
     cargo_json(root, sources, &args, &[("RUSTC_BOOTSTRAP", "1")])
 }
 
-fn prefetch_git(source: &str) -> io::Result<String> {
-    let (url, rev) = cargo::git_checkout(source)
-        .ok_or_else(|| invalid(format!("no revision in git source {source}")))?;
+fn prefetch_git(url: &str, commit: &str) -> io::Result<String> {
     let stdout = run(Command::new("nix-prefetch-git").args([
         "--url",
-        &url,
+        url,
         "--fetch-submodules",
         "--rev",
-        &rev,
+        commit,
         "--quiet",
     ]))?;
     let info: Value = serde_json::from_slice(&stdout)
         .map_err(|error| invalid(format!("nix-prefetch-git: {error}")))?;
-    info["sha256"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| invalid(format!("nix-prefetch-git printed no sha256 for {source}")))
+    info["sha256"].as_str().map(str::to_owned).ok_or_else(|| {
+        invalid(format!(
+            "nix-prefetch-git printed no sha256 for {url}#{commit}"
+        ))
+    })
+}
+
+fn update_git(
+    data: &mut Value,
+    locked: &[Locked],
+    existing: Option<&str>,
+    mut prefetch: impl FnMut(&str, &str) -> io::Result<String>,
+) -> io::Result<()> {
+    let sources = git_sources(locked);
+    let previous = existing
+        .filter(|_| !sources.is_empty())
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .unwrap_or_default();
+    let mut git = Map::new();
+    for source in sources {
+        let checkout = cargo::git_checkout(source)
+            .ok_or_else(|| invalid(format!("no commit in git source {source}")))?;
+        let rev_differs = checkout
+            .requested_rev
+            .is_some_and(|rev| rev != checkout.commit);
+        if rev_differs {
+            data["gitPinned"] = true.into();
+        }
+        let hash = match previous["git"][source].as_str() {
+            Some(hash) if !rev_differs || previous["gitPinned"] == true => hash.to_owned(),
+            _ => prefetch(checkout.url, checkout.commit)?,
+        };
+        git.insert(source.to_owned(), Value::String(hash));
+    }
+    data["git"] = git.into();
+    Ok(())
 }
 
 /// The key of each of cargo metadata's packages: the name of a path package, and the name and
@@ -353,8 +383,7 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
 }
 
 /// Writes baseline.lock next to Cargo.lock, with the git sources, where packages that aren't from
-/// a registry live, and the units of each of `GRAPHS`. The hash of a git source already in the file
-/// is kept, so only a new git source is fetched.
+/// a registry live, and the units of each of `GRAPHS`.
 pub fn update(
     root: &Path,
     sources: Option<&Sources>,
@@ -370,25 +399,11 @@ pub fn update(
         Err(error) => return Err(error),
     };
 
-    let previous_git = existing
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|existing| existing["git"].as_object().cloned())
-        .unwrap_or_default();
     let mut data = plan(workspace, sources, perf)?;
     if let Some((_, inputs)) = snapshot {
         data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;
     }
-    let mut git = Map::new();
-    for source in git_sources(&locked) {
-        let hash = match previous_git.get(source).and_then(Value::as_str) {
-            Some(hash) => hash.to_owned(),
-            None => prefetch_git(source)?,
-        };
-        git.insert(source.to_owned(), Value::String(hash));
-    }
-
-    data["git"] = git.into();
+    update_git(&mut data, &locked, existing.as_deref(), prefetch_git)?;
     let text = render(&data);
     if existing.as_deref() == Some(text.as_str()) {
         return Ok(Outcome::Unchanged);

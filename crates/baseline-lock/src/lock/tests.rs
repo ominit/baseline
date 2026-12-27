@@ -1,21 +1,43 @@
 use serde_json::json;
 
-use super::cargo::git_checkout;
-use super::{package_keys, passes_to_cargo};
+use super::{Locked, package_keys, passes_to_cargo, render, update_git};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 #[test]
-fn git_sources_are_fetched_at_their_rev_parameter_or_commit() {
+fn only_ambiguous_rev_hashes_are_refetched_once() {
+    let moving = "git+https://example.com/a?rev=release#12abcdef";
+    let exact = "git+https://example.com/b?rev=abcdef12#abcdef12";
+    let branch = "git+https://example.com/c?branch=main#abcdef12";
+    let locked = [("a", moving), ("b", exact), ("c", branch)].map(|(name, source)| Locked {
+        name: name.to_owned(),
+        version: "1.0.0".to_owned(),
+        source: Some(source.to_owned()),
+    });
+    let previous = json!({"git": {moving: "wrong", exact: "b", branch: "c"}});
+    let mut data = json!({});
+    update_git(
+        &mut data,
+        &locked,
+        Some(&render(&previous)),
+        |url, commit| {
+            assert_eq!(url, "https://example.com/a");
+            assert_eq!(commit, "12abcdef");
+            Ok("pinned".to_owned())
+        },
+    )
+    .expect("updated hashes");
     assert_eq!(
-        git_checkout("git+https://example.com/a?rev=12ab#12abcdef"),
-        Some(("https://example.com/a".to_owned(), "12ab".to_owned()))
+        data["git"],
+        json!({moving: "pinned", exact: "b", branch: "c"})
     );
-    assert_eq!(
-        git_checkout("git+https://example.com/a?branch=main#12abcdef"),
-        Some(("https://example.com/a".to_owned(), "12abcdef".to_owned()))
-    );
-    assert_eq!(git_checkout(CRATES_IO), None);
+
+    let mut next = json!({});
+    update_git(&mut next, &locked, Some(&render(&data)), |_, _| {
+        panic!("already pinned")
+    })
+    .expect("cached hashes");
+    assert_eq!(next, data);
 }
 
 #[test]
@@ -44,7 +66,7 @@ fn cargo_settings_from_the_environment_stay_out_of_the_lock() {
 #[test]
 fn each_entry_of_a_section_is_on_its_own_line() {
     let data = json!({"dirs": {"a": ".", "b": "crates/b"}, "git": {}});
-    let text = super::render(&data);
+    let text = render(&data);
     assert_eq!(
         text,
         "{\n  \"dirs\": {\n    \"a\": \".\",\n    \"b\": \"crates/b\"\n  },\n  \"git\": {}\n}\n"
