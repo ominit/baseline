@@ -21,6 +21,8 @@ fn git_sources_are_fetched_at_their_rev_parameter_or_commit() {
 #[test]
 fn cargo_settings_from_the_environment_stay_out_of_the_lock() {
     for name in [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_INCREMENTAL",
         "CARGO_PROFILE_DEV_DEBUG",
         "CARGO_BUILD_TARGET",

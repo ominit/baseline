@@ -4,6 +4,7 @@ members = [
   "crates/baseline-compare",
   "crates/baseline-gen",
   "crates/baseline-lock",
+  "crates/baseline-perf",
 ]
 resolver = "3"
 
@@ -13,6 +14,8 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
+baseline-build.path = "crates/baseline-build"
+baseline-lock.path = "crates/baseline-lock"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 semver = "1.0.28"
 serde_json = "1.0.157"

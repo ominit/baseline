@@ -2,14 +2,9 @@
   lib,
   root,
 }: let
-  file = lib.findFirst builtins.pathExists null [
-    (root + "/.cargo/config")
-    (root + "/.cargo/config.toml")
-  ];
-  settings = lib.optionalAttrs (file != null) (lib.importTOML file);
-in
-  # The build plan already has the profiles and features, and the rest is about how Cargo itself runs.
-  builtins.toFile "cargo-config.toml" (import ./to-toml.nix {inherit lib;} (removeAttrs settings [
+  path = lib.findFirst (name: builtins.pathExists (root + "/${name}")) null [".cargo/config" ".cargo/config.toml"];
+  settings = lib.optionalAttrs (path != null) (lib.importTOML (root + "/${path}"));
+  shared = removeAttrs settings [
     "alias"
     "cache"
     "cargo-new"
@@ -19,10 +14,17 @@ in
     "http"
     "install"
     "net"
+    "term"
+  ];
+  build = removeAttrs shared [
     "profile"
     "registries"
     "registry"
     "resolver"
     "source"
-    "term"
-  ]))
+  ];
+in {
+  inherit path;
+  plan = shared;
+  build = builtins.toFile "cargo-config.toml" (import ./to-toml.nix {inherit lib;} build);
+}

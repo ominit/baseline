@@ -1,26 +1,68 @@
 {
   lib,
   pkgs,
-}:
-pkgs.writeShellScript "baseline-run-tests" ''
-  set -euo pipefail
-  binaries=$1
-  export RUST_BACKTRACE=1
+}: let
+  jq = lib.getExe pkgs.jq;
+  prepare = ''
+    set -euo pipefail
+    binaries=$1
+    export RUST_BACKTRACE=1
 
-  work=$(mktemp -d)
-  cp -r "$binaries/src/." "$work"
-  chmod -R u+w "$work"
-  cd "$work"
+    work=$(mktemp -d)
+    cp -r "$binaries/src/." "$work"
+    chmod -R u+w "$work"
+    cd "$work"
 
-  outer=''${LD_LIBRARY_PATH-}
-  for file in $(${lib.getExe pkgs.jq} -r 'keys[]' "$binaries/tests.json"); do
-    (
-      eval "$(${lib.getExe pkgs.jq} -r --arg file "$file" '.[$file].env | to_entries[] | "export \(.key)=\(.value | @sh)"' "$binaries/tests.json")"
+    outer=''${LD_LIBRARY_PATH-}
+    load_env() {
+      eval "$(${jq} -r --arg file "$1" '.[$file].env | to_entries[] | "export \(.key)=\(.value | @sh)"' "$binaries/tests.json")"
       export CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml"
       if [ -n "$outer" ]; then
         export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$outer"
       fi
-      "$binaries/tests/$file"
-    )
-  done
-''
+    }
+  '';
+in {
+  runTests = pkgs.writeShellScript "baseline-run-tests" ''
+    ${prepare}
+    for file in $(${jq} -r 'keys[]' "$binaries/tests.json"); do
+      (
+        load_env "$file"
+        "$binaries/tests/$file"
+      )
+    done
+  '';
+
+  timeTest = pkgs.writeShellScript "baseline-time-test" ''
+    stat=(${lib.getExe pkgs.perf} stat --no-big-num --hybrid-merge)
+    if [ $# = 1 ]; then
+      exec "''${stat[@]}" -e "$1" -o /dev/stdout -- ${pkgs.coreutils}/bin/true
+    fi
+
+    ${prepare}
+    load_env "$2"
+    test="$binaries/tests/$2"
+    if [ $# = 2 ]; then
+      tests=$("$test" --list --format terse)
+      ignored=$("$test" --list --ignored --format terse)
+      grep ': test$' <<< "$tests" | grep -vxF -f <(echo "''${ignored:-:}") || true
+      exit
+    fi
+
+    results=$(mktemp -d)
+    if [ "$5" = sections ]; then
+      export BASELINE_PERF_PROTOCOL=1
+      export BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack"
+      mkfifo "$BASELINE_PERF_CONTROL" "$BASELINE_PERF_ACK"
+      stat+=(-D -1 --control "fifo:$BASELINE_PERF_CONTROL,$BASELINE_PERF_ACK")
+    fi
+    if ! "''${stat[@]}" -e "$4" -o "$results/stats" -- \
+      ${lib.getExe pkgs.time} --quiet --format '%M KiB' --output "$results/memory" \
+      "$test" --exact "$3" > "$results/log" 2>&1; then
+      grep -vxE 'Events (enabled|disabled)' "$results/log" >&2 || true
+      if [ ! -s "$results/memory" ]; then exit 2; fi
+      exit 1
+    fi
+    cat "$results/stats" "$results/memory"
+  '';
+}

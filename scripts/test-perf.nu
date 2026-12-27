@@ -1,0 +1,208 @@
+#!/usr/bin/env nu
+
+use std assert
+use ../modules/rust/lib/perf-report.nu report
+use project.nu
+use units.nu
+
+const library = path self ../crates/baseline-perf/src
+
+const work = path self test-perf/speed.rs
+
+def commit [message: string] {
+    git add --all
+    git -c user.name=test -c user.email=test@example.com commit --quiet --message $message
+}
+
+def add-crate [] {
+    mkdir crates/speed/src crates/speed/tests crates/baseline-perf
+    cp -r $library crates/baseline-perf/src
+    '[package]
+name = "baseline-perf"
+version = "0.1.0"
+edition = "2024"
+' | save crates/baseline-perf/Cargo.toml
+    '[package]
+name = "speed"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crate-0000 = { path = "../crate-0000" }
+
+[dev-dependencies]
+baseline-perf = { path = "../baseline-perf" }
+' | save crates/speed/Cargo.toml
+    '' | save crates/speed/src/lib.rs
+    let manifest = open Cargo.toml
+    $manifest | update workspace.members { append [crates/speed crates/baseline-perf] } | to toml | save -f Cargo.toml
+}
+
+def write-tests [--new, --broken] {
+    let added = if $broken {
+        '#[test] fn added() { section(|| panic!("broken test")); }'
+    } else if $new {
+        '#[test] fn added() {}'
+    } else { "" }
+    (open --raw $work) + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
+}
+
+def --wrapped perf [...args: string]: nothing -> record {
+    let result = nix run .#perf -- ...$args | complete
+    print $result.stdout
+    $result
+}
+
+def results [output: string, name: string]: nothing -> string {
+    let block = $output | lines | skip until { $in starts-with $"  ($name) " }
+    $block | first | append ($block | skip 1 | take while { $in starts-with "    " }) | str join "\n"
+}
+
+def verdicts [] {
+    let old = 1..20 | each { {wall: 1000 cpu: 1000 instructions: 10000 memory: 12800} }
+    let new = 1..20 | each { {wall: 1010 cpu: 1000 instructions: 10009 memory: 12288} }
+    let small = report probe {scope: sections old: $old new: $new} true
+    assert ($small =~ 'wall time.*below threshold') $small
+    assert ($small =~ 'CPU time.*no clear change') $small
+    assert ($small =~ 'instructions.*below threshold') $small
+    assert ($small | str contains '12.5 MiB -> 12.0 MiB (-4.0%, below threshold)') $small
+
+    for case in [
+        [before after verdict];
+        [102400 103424 'below threshold']
+        [12800 13823 'below threshold']
+        [51200 52224 more]
+        [51200 50176 less]
+    ] {
+        let a = $old | update memory $case.before
+        let b = 1..20 | each { {wall: 980 cpu: 1020 instructions: 10010 memory: $case.after} }
+        let output = report probe {scope: sections old: $a new: $b} true
+        assert ($output =~ 'wall time.*faster') $output
+        assert ($output =~ 'CPU time.*more') $output
+        assert ($output =~ 'instructions.*more') $output
+        assert ($output =~ $"memory.*($case.verdict)") $output
+    }
+}
+
+def sections [test: path] {
+    let dir = mktemp -d
+    let control = $dir | path join control
+    let ack = $dir | path join ack
+    try {
+        "ack\n\u{0}ack\n" | save $ack
+        for name in [setup cancelled panicked] {
+            '' | save -f $control
+            let result = with-env {BASELINE_PERF_PROTOCOL: 1 BASELINE_PERF_CONTROL: $control BASELINE_PERF_ACK: $ack} {
+                ^$test --include-ignored --exact $name | complete
+            }
+            assert ($result.exit_code == 0) $result.stdout
+            assert ((open --raw $control) == "enable\ndisable\n") $"unbalanced section: ($name)"
+        }
+    } finally {
+        rm -rf $dir
+    }
+}
+
+def test [compare: path, --dynamic] {
+    git init --quiet
+    commit 'Without performance tests'
+    let plain = git rev-parse HEAD | str trim
+
+    add-crate
+    write-tests
+    project relock
+    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.speed.perf = true;' | save -f flake.nix
+    if not $dynamic {
+        git add --all
+        let stale = nix eval .#checks.x86_64-linux.test-speed.drvPath | complete
+        assert ($stale.stderr | str contains 'baseline.lock is out of date (performance tests)') $stale.stderr
+        nix fmt -- --quiet
+        let lock = open --raw baseline.lock | from json
+        assert ($lock.perf.roots | all { $in starts-with 'speed ' }) ($lock.perf.roots | to nuon)
+    }
+    commit 'Add performance tests'
+    let units = units compare $"path:($env.PWD)" $compare
+    assert $units.ok $units.report
+    nix build --no-link .#checks.x86_64-linux.test-speed
+    let binaries = nix build --no-link --print-out-paths .#checks.x86_64-linux.test-speed.perf | str trim
+    let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test | first | get file
+    let test = $binaries | path join tests $file
+    sections $test
+    for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {
+        let result = with-env {BASELINE_PERF_PROTOCOL: $case.protocol} { ^$test --exact setup | complete }
+        assert ($result.exit_code != 0 and ($result.stdout | str contains $"Update the ($case.update)")) $result.stdout
+    }
+
+    let result = perf
+    assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
+    let result = perf --against missing
+    assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
+    let result = perf --against $plain
+    assert ($result.exit_code == 1 and ($result.stderr | str contains "isn't a performance test crate")) $result.stderr
+    let result = perf --against HEAD
+    assert ($result.exit_code == 0 and ($result.stdout | str contains 'unchanged')) $result.stderr
+    let result = perf --against HEAD absent
+    assert ($result.exit_code == 2 and ($result.stderr | str contains "No performance test has 'absent'")) $result.stderr
+
+    write-tests --new
+    let result = perf --against HEAD
+    assert ($result.exit_code == 0) $result.stderr
+    let lines = $result.stdout | lines
+    let changing = results $result.stdout changing
+    assert ($changing =~ 'wall time.*faster' and $changing =~ 'memory.*less') $changing
+    let steady = results $result.stdout steady
+    assert ($steady =~ 'whole test' and $steady =~ 'CPU time' and $steady =~ 'memory') $steady
+
+    let setup = results $result.stdout setup
+    assert ($setup =~ 'setup \(sections\)' and $setup =~ 'wall time.*(no clear change|below threshold)') $setup
+    assert ($setup =~ 'memory.*more') $setup
+    let workers = results $result.stdout workers
+    assert ($workers =~ 'wall time.*slower' and $workers =~ 'CPU time.*more') $workers
+    assert ($workers =~ 'CPU time +[0-9.]+ ms') $workers
+    if $result.stderr !~ 'Omitting instructions' {
+        assert ($workers =~ 'instructions.*more') $workers
+        let counts = $workers | parse -r 'instructions +(.+?) -> (.+?) ' | first | values | str replace -ar '\D' '' | into int
+        let ratio = $counts.1 / $counts.0
+        assert ($counts.0 > 12_000_000 and $ratio > 1.9 and $ratio < 2.1) $workers
+    }
+    let one_side = results $result.stdout one_side
+    assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*slower') $one_side
+    assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
+    assert ("  added isn't in HEAD, not compared" in $lines) $result.stdout
+    assert (not ($result.stdout | str contains 'ignored')) $result.stdout
+    commit 'Speed up'
+
+    write-tests
+    let result = perf --against HEAD changing
+    let changing = results $result.stdout changing
+    assert ($changing =~ 'wall time.*slower' and $changing =~ 'memory.*more') $changing
+    assert (not ($result.stdout | str contains 'steady')) $result.stdout
+
+    write-tests --broken
+    let result = perf --against HEAD added
+    assert ($result.exit_code == 1 and ($result.stderr | str contains 'broken test')) $result.stderr
+    assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
+    assert ($result.stderr | str contains 'added failed in the working copy') $result.stderr
+}
+
+# Adds performance tests to a generated workspace and checks what `nix run
+# .#perf` says about changes to them. Run it from `nix develop`.
+def main [--dynamic] {
+    verdicts
+    let root = $env.FILE_PWD | path dirname
+    let baseline = project snapshot $root
+    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-compare
+    let bin = $root | path join target release
+    let tmp = mktemp -d
+    try {
+        let dir = $tmp | path join workspace
+        project generate $bin $baseline $dir 0 2 --dynamic=$dynamic
+        do {
+            cd $dir
+            test ($bin | path join baseline-compare) --dynamic=$dynamic
+        }
+    } finally {
+        rm -rf $tmp
+    }
+}

@@ -14,7 +14,13 @@
     pkgs,
     ...
   }: {
-    baseline.devShell.packages = [pkgs.time];
+    baseline = {
+      devShell.packages = [pkgs.time];
+      rust.tests.baseline-perf = {
+        inputs = [baseline.rust.toolchain];
+        perf = true;
+      };
+    };
     packages = baseline.crates;
   };
 }

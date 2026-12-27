@@ -23,13 +23,22 @@
   memberPaths = manifest.workspace.members;
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
+  memberNames = map cargoSources.packageName memberPaths;
+  perf =
+    lib.filter (name:
+      lib.assertMsg (builtins.elem name memberNames) "baseline: baseline.rust.tests.${name}.perf is set, but the workspace has no member ${name}.")
+    (builtins.attrNames (lib.filterAttrs (_: test: test.perf) settings.tests));
+
+  lockedPlan = import ./lib/locked-plan.nix {
+    inherit lib root cargoSources cargoConfig rustToolchain perf;
+  };
+  inherit (lockedPlan) stale;
   data =
     if dynamic
     then null
-    else lib.importJSON (root + "/baseline.lock");
+    else lockedPlan.data;
   cargoLock = lib.importTOML (root + "/Cargo.lock");
   locked = cargoLock.package;
-  stale = message: throw "baseline: baseline.lock doesn't match Cargo.lock (${message}). Run `nix fmt` to update it.";
   git = import ./lib/git.nix {inherit lib pkgs data locked stale;};
 
   registrySource = import ./lib/registry-source.nix {inherit lib pkgs;};
@@ -52,7 +61,7 @@
     denySettings = cfg.deny.settings;
   };
   plan = import ./lib/plan.nix {
-    inherit lib pkgs rustToolchain lockSources planner;
+    inherit lib pkgs rustToolchain lockSources planner perf;
     source = cargoSources.plan;
   };
 
@@ -78,7 +87,7 @@
       members = memberPaths;
     };
   };
-  runTests = import ./lib/run-tests.nix {inherit lib pkgs;};
+  inherit (import ./lib/run-tests.nix {inherit lib pkgs;}) runTests timeTest;
   vm = {
     cores = 2;
     memSize = 2048;
@@ -86,7 +95,7 @@
   vmTest = import ./lib/vm-test.nix {inherit pkgs runTests vm;};
 
   bootstrap = import ./lib/bootstrap.nix {
-    inherit lib pkgs;
+    inherit lib pkgs dynamic;
     root = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
   };
   builder = bootstrap "baseline-build";
@@ -101,20 +110,31 @@
     '';
 
   cargoConfig = import ./lib/cargo-config.nix {inherit lib root;};
-  template = import ./lib/unit-template.nix {
-    inherit lib stdenv rustToolchain builder;
-    config = cargoConfig;
-  };
+  environment = inputs:
+    (stdenv.mkDerivation {
+      name = "baseline-unit-environment";
+      dontUnpack = true;
+      dontConfigure = true;
+      dontInstall = true;
+      dontFixup = true;
+      strictDeps = true;
+      nativeBuildInputs = [rustToolchain] ++ inputs.nativeBuildInputs;
+      inherit (inputs) buildInputs;
+      env = {CARGO_NET_OFFLINE = "true";} // inputs.env;
+    }).drvAttrs;
   unitInputs = {
+    unitTemplate = ./lib/unit-template.nix;
+    inherit (stdenv) shell;
     localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
     templates = {
-      default = template settings;
+      default = environment settings;
       bundle = (pkgs.runCommand "baseline-bundle" {nativeBuildInputs = [pkgs.jq pkgs.perl];} "").drvAttrs;
-      crates = lib.mapAttrs (name: _: template (inputsOf name)) settings.crates;
+      crates = lib.mapAttrs (name: _: environment (inputsOf name)) settings.crates;
     };
     builder = lib.getExe builder;
-    config = cargoConfig;
+    config = cargoConfig.build;
     patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
+    inherit perf;
   };
   units =
     if dynamic
@@ -130,26 +150,34 @@
           inherit lib pkgs registrySource data locked git stale;
         });
 
+  hasDoctests = profile:
+    if dynamic
+    then ''${lib.getExe pkgs.jq} -e '.${profile}.units | keys | any(endswith(" doctest"))' ${plan} > /dev/null''
+    else lib.boolToString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.${profile}.units));
+  perfPackages = lib.concatMapStringsSep " " (name: "--package ${name}") perf;
   cargoCommands = mkCargoCheck {
     name = "cargo-commands";
     native = allInputs;
     command = ''
       export CARGO_TERM_COLOR=never
       mkdir -p "$out"
-      run_doctests() {
-        cargo test --workspace --doc -vv -- --list >> "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
+      run_cargo() {
+        log="$out/$1.log"
+        shift
+        cargo "$@" >> "$log" 2>&1 || (cat "$log"; exit 1)
       }
-      cargo build --release --workspace -vv > "$out/release.log" 2>&1 || (cat "$out/release.log"; exit 1)
-      cargo test --workspace --no-run -vv > "$out/test.log" 2>&1 || (cat "$out/test.log"; exit 1)
-      ${
-        if dynamic
-        then ''
-          if ${lib.getExe pkgs.jq} -e '.test.units | keys | any(endswith(" doctest"))' ${plan} > /dev/null; then
-            run_doctests
-          fi
-        ''
-        else lib.optionalString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.test.units)) "run_doctests"
-      }
+      run_cargo release build --release --workspace -vv
+      run_cargo test test --workspace --no-run -vv
+      if ${hasDoctests "test"}; then
+        run_cargo test test --workspace --doc -vv -- --list
+      fi
+      ${lib.optionalString (perf != []) ''
+        rm -r "$CARGO_TARGET_DIR"
+        run_cargo perf test --release ${perfPackages} --no-run -vv
+        if ${hasDoctests "perf"}; then
+          run_cargo perf test --release ${perfPackages} --doc -vv -- --list
+        fi
+      ''}
     '';
   };
 
@@ -159,6 +187,7 @@
     inputs = test.inputs or [];
     env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
     fuzz = test.fuzz or true;
+    perf = test.perf or false;
     vm = test.vm or false;
   };
   testBinaries = lib.mapAttrs (_: member: member.testBinaries) units.members;
@@ -174,36 +203,50 @@
 
   mkTestCheck = name: binaries: let
     test = testSettings name;
+    check =
+      if test.vm
+      then guests.${name}.check
+      else
+        pkgs.runCommand "test-${name}" {
+          nativeBuildInputs = test.inputs;
+          inherit (test) env;
+        } ''
+          ${runTests} ${binaries}
+          touch "$out"
+        '';
   in
-    if test.vm
-    then guests.${name}.check
-    else
-      pkgs.runCommand "test-${name}" {
-        nativeBuildInputs = test.inputs;
-        inherit (test) env;
-      } ''
-        ${runTests} ${binaries}
-        touch "$out"
-      '';
+    check // lib.optionalAttrs test.perf {perf = binaries;};
 
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
-  apps = lib.optionalAttrs (system == "x86_64-linux") {
-    fuzz = import ./lib/fuzz.nix {
-      inherit pkgs guests vm;
-      inherit (inputs) rewind;
-      crates = lib.filter (name: (testSettings name).fuzz) (builtins.attrNames guests);
+  apps =
+    lib.optionalAttrs (system == "x86_64-linux") {
+      fuzz = import ./lib/fuzz.nix {
+        inherit pkgs guests vm;
+        inherit (inputs) rewind;
+        crates = lib.filter (name: (testSettings name).fuzz) (builtins.attrNames guests);
+      };
+    }
+    // lib.optionalAttrs (perf != []) {
+      perf = import ./lib/perf.nix {
+        inherit lib pkgs system timeTest;
+        crates = lib.genAttrs perf (name: {
+          binaries = testBinaries.${name};
+          inherit (testSettings name) inputs env;
+        });
+      };
     };
-  };
 
   baseline = {
     crates = lib.mapAttrs (_: member: member.build) units.members;
     inherit testBinaries;
-    unitLogs = {
-      cargo = cargoCommands;
-      release = units.release.log;
-      test = units.test.log;
-    };
+    unitLogs =
+      {
+        cargo = cargoCommands;
+        release = units.release.log;
+        test = units.test.log;
+      }
+      // lib.optionalAttrs (perf != []) {perf = units.perf.log;};
     rust = {
       toolchain = rustToolchain;
       inherit rustBin;
@@ -235,6 +278,12 @@ in {
     else {
       formatter.baseline-lock = {
         command = lib.getExe baselineLock;
+        options =
+          [
+            "--workspace=${cargoSources.plan}"
+            "--inputs=${builtins.toFile "plan-inputs.json" (builtins.toJSON lockedPlan.inputs)}"
+          ]
+          ++ map (name: "--perf=${name}") perf;
         includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "flake.lock" "rust-toolchain" "rust-toolchain.toml"];
       };
     };

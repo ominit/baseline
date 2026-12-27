@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::dir;
+use super::{Checkout, dir};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -74,7 +74,13 @@ fn git_packages_are_found_in_a_checkout_from_nix() {
     manifest(&vendored, "pkg");
     let package = json!({"name": "pkg", "source": "git+https://example.com/repo#abc"});
     assert_eq!(
-        dir(&package, &vendored, Path::new("/ws"), Some(&checkout)).expect("a dir"),
+        dir(
+            &package,
+            &vendored,
+            Path::new("/ws"),
+            Some(&Checkout::read(&checkout).expect("a checkout"))
+        )
+        .expect("a dir"),
         Some("crates/pkg".to_owned())
     );
 }

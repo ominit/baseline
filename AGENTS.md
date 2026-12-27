@@ -30,6 +30,7 @@ For the most part, you are the code owner.
 - Comments only for code so unusual that a reader can't infer why it must be written that way. Never comment to explain a change.
 - Rust dependencies go in `[workspace.dependencies]` with a full version triple.
 - Use `makeBinaryWrapper`, never `makeWrapper`.
+- No IFD.
 
 ## Checks and testing
 

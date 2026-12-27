@@ -2,11 +2,13 @@ mod cargo;
 pub mod dirs;
 mod units;
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 
 use serde_json::{Map, Value};
 
@@ -27,6 +29,8 @@ const GRAPHS: [(&str, &[&str]); 2] = [
     ("release", &["build", "--release", "--workspace"]),
     ("test", &["test", "--workspace", "--no-run"]),
 ];
+
+const PERF: &str = "perf";
 
 /// Crate sources that Nix fetched, for running without the network: a cargo config that points
 /// at vendored crates, and the checkout of each git source.
@@ -100,6 +104,9 @@ fn run(command: &mut Command) -> io::Result<Vec<u8>> {
 /// variables too, and those would change the lock, so only the ones that say where crates come from
 /// get through.
 fn passes_to_cargo(name: &str) -> bool {
+    if name == "RUSTFLAGS" {
+        return false;
+    }
     !name.starts_with("CARGO_")
         || name == "CARGO_HOME"
         || [
@@ -254,29 +261,71 @@ fn unit_packages<'a>(
         .collect()
 }
 
-pub fn plan(root: &Path, sources: Option<&Sources>) -> io::Result<Value> {
+fn perf_graph(
+    root: &Path,
+    sources: Option<&Sources>,
+    metadata: &Value,
+    perf: &[String],
+) -> io::Result<Option<Value>> {
+    let array = |name: &str| metadata[name].as_array().into_iter().flatten();
+    let members: Vec<&str> = array("packages")
+        .filter(|package| {
+            perf.iter().any(|name| package["name"] == name.as_str())
+                && array("workspace_members").any(|member| *member == package["id"])
+        })
+        .filter_map(|package| package["id"].as_str())
+        .collect();
+    if members.is_empty() {
+        return Ok(None);
+    }
+    let args: Vec<&str> = ["test", "--release", "--no-run"]
+        .into_iter()
+        .chain(members.into_iter().flat_map(|member| ["--package", member]))
+        .collect();
+    unit_graph(root, sources, &args).map(Some)
+}
+
+pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Result<Value> {
     let host = host(root)?;
     if host != HOST {
         return Err(invalid(format!(
             "baseline plans builds for {HOST}, which cannot be worked out on {host}"
         )));
     }
-    let metadata = cargo_json(
-        root,
-        sources,
-        &["metadata", "--format-version", "1", "--all-features"],
-        &[],
-    )?;
-    let graphs = GRAPHS
-        .iter()
-        .map(|(name, args)| Ok((*name, unit_graph(root, sources, args)?)))
+    let (metadata, graphs) = thread::scope(|scope| {
+        let graphs = GRAPHS.map(|(name, args)| {
+            let graph = scope.spawn(move || unit_graph(root, sources, args));
+            (name, graph)
+        });
+        let metadata = cargo_json(
+            root,
+            sources,
+            &["metadata", "--format-version", "1", "--all-features"],
+            &[],
+        );
+        let graphs = graphs.map(|(name, graph)| (name, graph.join().expect("no panic")));
+        (metadata, graphs)
+    });
+    let metadata = metadata?;
+    let mut graphs = graphs
+        .into_iter()
+        .map(|(name, graph)| Ok((name, graph?)))
         .collect::<io::Result<Vec<_>>>()?;
+    if let Some(graph) = perf_graph(root, sources, &metadata, perf)? {
+        graphs.push((PERF, graph));
+    }
     let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
+    let mut checkouts = HashMap::new();
     for (unit_package, package) in unit_packages.values() {
         let checkout = match (sources, package["source"].as_str()) {
             (Some(sources), Some(source)) if source.starts_with("git+") => {
-                Some(sources.checkout(source)?)
+                Some(&*match checkouts.entry(source) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(dirs::Checkout::read(sources.checkout(source)?)?)
+                    }
+                })
             }
             _ => None,
         };
@@ -306,9 +355,14 @@ pub fn plan(root: &Path, sources: Option<&Sources>) -> io::Result<Value> {
 /// Writes baseline.lock next to Cargo.lock, with the git sources, where packages that aren't from
 /// a registry live, and the units of each of `GRAPHS`. The hash of a git source already in the file
 /// is kept, so only a new git source is fetched.
-pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
-    let root = root.canonicalize()?;
-    let locked = cargo::read(&fs::read_to_string(root.join("Cargo.lock"))?)?;
+pub fn update(
+    root: &Path,
+    sources: Option<&Sources>,
+    perf: &[String],
+    snapshot: Option<(&Path, &Path)>,
+) -> io::Result<Outcome> {
+    let workspace = snapshot.map_or(root, |(workspace, _)| workspace);
+    let locked = cargo::read(&fs::read_to_string(workspace.join("Cargo.lock"))?)?;
     let path = root.join(FILE);
     let existing = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
@@ -321,7 +375,10 @@ pub fn update(root: &Path, sources: Option<&Sources>) -> io::Result<Outcome> {
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|existing| existing["git"].as_object().cloned())
         .unwrap_or_default();
-    let mut data = plan(&root, sources)?;
+    let mut data = plan(workspace, sources, perf)?;
+    if let Some((_, inputs)) = snapshot {
+        data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;
+    }
     let mut git = Map::new();
     for source in git_sources(&locked) {
         let hash = match previous_git.get(source).and_then(Value::as_str) {
@@ -370,7 +427,7 @@ fn render(data: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|(name, value)| {
-            let levels = if GRAPHS.iter().any(|(graph, _)| graph == name) {
+            let levels = if name == PERF || GRAPHS.iter().any(|(graph, _)| graph == name) {
                 2
             } else {
                 1

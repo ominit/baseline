@@ -121,6 +121,28 @@ rewind_sdk::always!(delivered + discarded == produced, "all-messages-accounted-f
 
 A false `always!` or a call to `rewind_sdk::unreachable!` fails the schedule. If `sometimes!` runs but never sees a true condition across all schedules, baseline warns that the test missed the case you wanted to exercise. The warning doesn't fail the run.
 
+### Performance tests
+
+On Linux, baseline can compare your working copy with a Git revision using ordinary Rust tests. It measures wall time, CPU time, peak memory and, when available, user-space instructions.
+
+Put the tests in a separate crate and set `baseline.rust.tests.my-perf.perf = true;` in `perSystem`. `nix flake check` runs them once in release mode. To compare all tests or filter by name:
+
+```sh
+nix run .#perf -- --against main
+nix run .#perf -- --against HEAD resize_long_chat
+```
+
+After a warmup, baseline alternates between the two builds for 20 runs each and compares the medians. It flags changes that stand out from the variation between runs and reach at least 2% for time, 0.1% for instructions, or both 2% and 1 MiB for memory.
+
+To exclude setup, add `baseline-perf` from this repository as a dev dependency and wrap the work you want to measure:
+
+```rust
+baseline_perf::section(|| numbers.sort_unstable());
+let messages = baseline_perf::section_async(db.load_messages()).await;
+```
+
+Sections add up and must not overlap. If either revision has no sections, baseline measures the whole test on both sides. Peak memory always covers the whole test.
+
 ## How Rust builds work
 
 Cargo splits a build into units. For example, compiling a build script and running it are separate units.
@@ -129,7 +151,7 @@ baseline gives each unit its own Nix derivation. If `cli` and `server` both depe
 
 ### Planning the build
 
-`baseline-lock` asks Cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run`. By default it writes the graphs to `baseline.lock` so Nix can read them during evaluation. The lock records each unit's profile, features and dependencies, along with hashes for Git checkouts.
+`baseline-lock` asks Cargo for the unit graphs of `cargo build --release --workspace` and `cargo test --workspace --no-run`. If there are performance tests, it also asks for the graph of `cargo test --release --no-run` for their crates. By default it writes the graphs to `baseline.lock` so Nix can read them during evaluation. The lock records each unit's profile, features and dependencies, along with hashes for Git checkouts.
 
 Alternatively, let Nix generate the plan at build time:
 

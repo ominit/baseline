@@ -1,0 +1,14 @@
+[package]
+edition.workspace = true
+name = "baseline-perf"
+publish.workspace = true
+version.workspace = true
+
+[dev-dependencies]
+baseline-build.workspace = true
+baseline-lock.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

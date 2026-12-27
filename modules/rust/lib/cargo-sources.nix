@@ -107,6 +107,11 @@
   in
     lib.genAttrs (lib.filter exists named ++ lib.concatMap discover ["benches" "examples" "src/bin" "tests"]) (_: "");
 
+  planManifests =
+    forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${path};})
+    // {"Cargo.toml" = plannedWorkspace;};
+  planTargets = forPackages localPaths targets;
+
   libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
@@ -173,12 +178,10 @@ in {
   deny =
     if denySettings ? bans.build
     then toSource (code ++ metadata)
-    else writeFiles "deny-source" (toSource metadata) (forPackages localPaths targets);
+    else writeFiles "deny-source" (toSource metadata) planTargets;
 
-  plan = writeFiles "plan-source" (toSource [config lockFile]) (
-    forPackages localPaths (path: targets path // {"Cargo.toml" = toToml (plannedManifest packages.${path});})
-    // {"Cargo.toml" = toToml plannedWorkspace;}
-  );
+  inherit planManifests planTargets;
+  plan = writeFiles "plan-source" (toSource [config lockFile]) (planTargets // lib.mapAttrs (_: toToml) planManifests);
 
   dependencies = writeFiles "dependencies-source" (toSource ([config lockFile] ++ map (path: root + "/${path}") otherPaths)) (
     {"Cargo.toml" = toToml dependencyWorkspace;}

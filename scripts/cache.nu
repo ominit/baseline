@@ -1,8 +1,36 @@
 use std assert
 use units.nu
 
+export def stale [reason: string] {
+    let result = nix eval --option allow-import-from-derivation false --raw .#crate-0000.drvPath | complete
+    assert ($result.exit_code != 0) $"accepted a stale plan after changing ($reason)"
+    assert ($result.stderr | str contains 'baseline.lock is out of date') $result.stderr
+    assert ($result.stderr | str contains $reason) $result.stderr
+    assert ($result.stderr | str contains 'nix fmt') $result.stderr
+}
+
 export def snapshot [] {
     {graph: (open --raw baseline.lock | from json) paths: (units paths $env.PWD)}
+}
+
+def build-inputs [paths: record] {
+    let groups = $paths | reject checks
+    let drvs = nix derivation show ...($groups | values | each { values } | flatten | uniq) | from json | get derivations
+    let specs = $groups | items {|group, members|
+        $members | items {|name, path|
+            let drv = $drvs | get ($path | path basename)
+            assert ('path' in $drv.outputs.out) $"($name) has no input-addressed output"
+            {key: $"($group) ($name)" env: $drv.env}
+        }
+    } | flatten | sort-by key
+    let json = $specs | to json -r | str replace -ar '/[a-z0-9]{32}-baseline-build-' '/baseline-build-'
+    $specs | reduce -f $json {|spec, text| $text | str replace -a $spec.env.out $spec.key }
+}
+
+export def same-plan [locked: record, generated: record] {
+    assert ($generated.graph == ($locked.graph | reject git inputs)) 'dynamic plan differs from the lock'
+    assert (($generated.paths.checks | reject treefmt) == ($locked.paths.checks | reject treefmt)) 'dynamic checks differ from locked ones'
+    assert ((build-inputs $generated.paths) == (build-inputs $locked.paths)) 'dynamic unit or bundle inputs differ from locked ones'
 }
 
 def package [key: string] {
