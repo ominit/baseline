@@ -46,7 +46,10 @@ in {
       (lib.mkIf cfg.json.enable {programs.jsonfmt.enable = true;})
       (lib.mkIf cfg.just.enable {programs.just.enable = true;})
       (lib.mkIf cfg.nix.enable {
-        programs.alejandra.enable = true;
+        programs.alejandra = {
+          enable = true;
+          priority = 1;
+        };
         programs.deadnix.enable = true;
       })
       (lib.mkIf cfg.rust.enable {programs.rustfmt.enable = true;})
