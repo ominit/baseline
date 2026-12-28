@@ -28,6 +28,7 @@ fn workspace() -> tempfile::TempDir {
         "app/src/main.rs",
         "app/build.rs",
         "dep/src/lib.rs",
+        "dep/build.rs",
         "dep/lib.rs",
     ] {
         let path = dir.path().join(file);
@@ -224,7 +225,7 @@ fn units_that_would_share_a_key_are_an_error() {
 }
 
 #[test]
-fn a_proc_macro_a_unit_depends_on_runs_in_the_build() {
+fn a_proc_macro_member_and_its_host_build_use_separate_build_script_runs() {
     let dir = workspace();
     let root = dir.path().canonicalize().expect("canonical");
     let mut app = unit(&root, APP, "bin", "app", "app/src/main.rs");
@@ -232,15 +233,41 @@ fn a_proc_macro_a_unit_depends_on_runs_in_the_build() {
     dependency["target"]["crate_types"] = json!(["proc-macro"]);
     let mut member = dependency.clone();
     dependency["profile"]["opt_level"] = "0".into();
-    member["profile"]["opt_level"] = "z".into();
+    let mut compile = unit(
+        &root,
+        DEP,
+        "custom-build",
+        "build-script-build",
+        "dep/build.rs",
+    );
+    compile["profile"]["opt_level"] = "0".into();
+    let mut host_run = compile.clone();
+    host_run["mode"] = "run-custom-build".into();
+    depend(&mut host_run, 3, "build_script_build");
+    let mut member_run = host_run.clone();
+    member_run["profile"]["opt_level"] = "3".into();
     depend(&mut app, 1, "dep");
-    let units = json!({"version": 1, "units": [app, dependency, member], "roots": [0, 2]});
+    depend(&mut dependency, 4, "build_script_build");
+    depend(&mut member, 5, "build_script_build");
+    let units = json!({
+        "version": 1,
+        "units": [app, dependency, member, compile, host_run, member_run],
+        "roots": [0, 2]
+    });
     let graph = graph(&units, &packages(&root), &mut Map::new()).expect("a graph");
     assert_eq!(
         graph["units"]["app bin:app"]["deps"],
         json!(["dep@1.0.0 lib host"])
     );
     assert_eq!(graph["roots"], json!(["app bin:app", "dep@1.0.0 lib"]));
+    assert_eq!(
+        graph["units"]["dep@1.0.0 lib host"]["deps"],
+        json!(["dep@1.0.0 build-script run host"])
+    );
+    assert_eq!(
+        graph["units"]["dep@1.0.0 lib"]["deps"],
+        json!(["dep@1.0.0 build-script run"])
+    );
 }
 
 #[test]

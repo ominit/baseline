@@ -69,10 +69,16 @@ fn host_units(units: &[Value]) -> io::Result<BTreeSet<usize>> {
     for unit in units {
         let target = &unit["target"];
         let build_script = strings(&target["kind"]) == ["custom-build"] && unit["mode"] == "build";
+        let proc_macro = is_proc_macro(unit);
         for dependency in dependencies(unit) {
             let index = index(dependency)?;
-            let proc_macro = units.get(index).is_some_and(is_proc_macro);
-            if build_script || is_proc_macro(unit) || proc_macro {
+            let dep = units
+                .get(index)
+                .ok_or_else(|| invalid(format!("no unit {index}")))?;
+            if build_script
+                || is_proc_macro(dep)
+                || (proc_macro && dep["mode"] != "run-custom-build")
+            {
                 pending.push(index);
             }
         }
