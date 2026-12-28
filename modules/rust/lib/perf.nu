@@ -172,10 +172,7 @@ def measure [tmp: path, side: record, test: record, events: string, mode: string
     counters $result.stdout
 }
 
-def reading [counts: record, mode: string]: nothing -> record {
-    if $mode == "sections" and $counts.duration_time == "0" {
-        error make {msg: "The test didn't measure a section on every run."}
-    }
+def reading [counts: record]: nothing -> record {
     if $counts.task-clock-ns? == null {
         error make {msg: "perf didn't count CPU time. Check kernel.perf_event_paranoid."}
     }
@@ -188,12 +185,12 @@ def reading [counts: record, mode: string]: nothing -> record {
 }
 
 def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]: nothing -> any {
+    let labels = ["the comparison revision" "the working copy"]
     let run = {|index mode|
         let test = $tests | get $index
         let result = measure $tmp ($sides | get $index) $test $events $mode
         if $result == null {
-            let side = if $index == 0 { "the comparison revision" } else { "the working copy" }
-            print -e $"  ($test.id) failed in ($side)"
+            print -e $"  ($test.id) failed in ($labels | get $index)"
         }
         $result
     }
@@ -211,7 +208,11 @@ def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]
         for index in $order {
             let result = do $run $index $mode
             if $result == null { return null }
-            $row = $row | insert ([old new] | get $index) (reading $result $mode)
+            if $mode == "sections" and $result.duration_time == "0" {
+                print -e $"  ($tests.0.id) failed in ($labels | get $index): no section measured on run ($round)"
+                return null
+            }
+            $row = $row | insert ([old new] | get $index) (reading $result)
         }
         $samples = $samples | append $row
     }

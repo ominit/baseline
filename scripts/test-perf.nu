@@ -49,7 +49,18 @@ def write-tests [--new, --broken] {
     } else if $new {
         '#[test] fn added() {}'
     } else { "" }
-    (open --raw $work) + $"const NEW: bool = ($new);\n($added)\n" | save -f crates/speed/tests/speed.rs
+    let extra = if $new or $broken {
+        '#[test]
+fn added_inconsistent() {
+    if NEW || std::fs::File::create_new(std::env::var_os("MARKER").unwrap()).is_ok() {
+        section(|| spin(500_000));
+    }
+}
+
+#[test]
+fn added_later() { spin(500_000); }'
+    } else { "" }
+    (open --raw $work) + $"const NEW: bool = ($new);\n($added)\n($extra)\n" | save -f crates/speed/tests/speed.rs
 }
 
 def --wrapped perf [...args: string]: nothing -> record {
@@ -203,10 +214,14 @@ def test [compare: path, --dynamic] {
     assert (not ($result.stdout | str contains 'steady')) $result.stdout
 
     write-tests --broken
+    let marker = $env.PWD | path dirname | path join marker
+    open --raw flake.nix | str replace "packages = crates;" $"packages = crates; baseline.rust.tests.speed.env.MARKER = \"($marker)\";" | save -f flake.nix
     let result = perf --against HEAD added
     assert ($result.exit_code == 1 and ($result.stderr | str contains 'broken test')) $result.stderr
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
     assert ($result.stderr | str contains 'added failed in the working copy') $result.stderr
+    assert ($result.stderr | str contains 'test:speed::added_inconsistent failed in the working copy: no section measured on run 1') $result.stderr
+    assert ($result.stdout | str contains 'test:speed::added_later (whole test)') $result.stdout
 }
 
 # Adds performance tests to a generated workspace and checks what `nix run
