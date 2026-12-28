@@ -23,8 +23,11 @@
     "resolver"
     "source"
   ];
-in {
-  inherit path;
-  plan = shared;
-  build = builtins.toFile "cargo-config.toml" (import ./to-toml.nix {inherit lib;} build);
-}
+in
+  if settings.include or [] != []
+  then throw "baseline: ${path} uses include, which baseline cannot track. Move the included settings into ${path}."
+  else {
+    inherit path;
+    plan = shared;
+    build = builtins.toFile "cargo-config.toml" (import ./to-toml.nix {inherit lib;} build);
+  }

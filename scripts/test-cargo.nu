@@ -105,6 +105,20 @@ def invalid-settings [] {
     }
 }
 
+def included-config [config: path] {
+    let original = open --raw $config
+    try {
+        '[profile.release]
+opt-level = 1' | save .cargo/extra.toml
+        "include = [\"extra.toml\"]\n" + $original | save -f $config
+        let result = nix eval --raw .#crate-0000.drvPath | complete
+        assert ($result.exit_code != 0 and ($result.stderr | str contains $"($config) uses include")) $result.stderr
+    } finally {
+        rm .cargo/extra.toml
+        $original | save -f $config
+    }
+}
+
 def doctest-paths [plan: closure, before: record] {
     "\nconst _: u32 = 1;\n" | save -a crates/crate-0001/src/bin/crate-0001-b1.rs
     let edited = do $plan
@@ -186,6 +200,7 @@ def main [--dynamic] {
             project relock
             if not $dynamic { home $tmp }
             invalid-settings
+            included-config (if $dynamic { ".cargo/config" } else { ".cargo/config.toml" })
             let checks = [cargo-test test-crate-0001 clippy doc] | each { $".#checks.x86_64-linux.($in)" }
             nix build --no-link ...$checks
             let plan = {|| units rebuilds $"path:($dir)" ($tmp | path join graph) --bundles }
