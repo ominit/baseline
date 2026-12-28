@@ -5,7 +5,8 @@
   locked,
 }: let
   dependencyTables = import ./dependency-tables.nix;
-  shared = (lib.importTOML (root + "/Cargo.toml")).workspace.dependencies or {};
+  manifest = lib.importTOML (root + "/Cargo.toml");
+  shared = manifest.workspace.dependencies or {};
   packages =
     map (path: {
       inherit path;
@@ -14,7 +15,10 @@
     localPaths;
   local = lib.groupBy (package: package.cargo.package.name) packages;
 
-  names = lib.concatMap (lib.mapAttrsToList (key: dep: dep.package or shared.${key}.package or key));
+  names = lib.concatMap (lib.mapAttrsToList (key: dep:
+    if dep.workspace or false
+    then shared.${key}.package or key
+    else dep.package or key));
   onlyDev = name: let
     tables = kind: names (lib.concatMap (package: dependencyTables.${kind} package.cargo) local.${name});
   in
@@ -28,11 +32,17 @@
         then deps
         else lib.subtractLists (onlyDev name) deps)
       entries)) (lib.groupBy (entry: entry.name) locked);
-in
-  name: let
+  sources = roots: let
     closure = builtins.genericClosure {
-      startSet = [{key = name;}];
+      startSet = map (key: {inherit key;}) (builtins.filter (key: edges ? ${key}) roots);
       operator = {key}: map (dep: {key = dep;}) edges.${key};
     };
   in
-    lib.concatMap (item: map (package: package.path) (local.${item.key} or [])) closure
+    lib.concatMap (item: map (package: package.path) (local.${item.key} or [])) closure;
+  scriptDeps = names (lib.concatMap (package: dependencyTables.script package.cargo) packages);
+  patches = names (map (lib.filterAttrs (_: dep: dep ? path)) (builtins.attrValues (manifest.patch or {})));
+in {
+  memberSources = name: sources [name];
+  scriptSources = scriptPackages:
+    lib.unique (sources (scriptDeps ++ patches) ++ lib.concatMap (name: map (package: package.path) local.${name}) scriptPackages);
+}

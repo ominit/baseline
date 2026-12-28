@@ -15,6 +15,7 @@
   patches,
   perf,
   dynamic ? false,
+  doctestPaths ? null,
   cached ? {},
 }: let
   byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
@@ -125,6 +126,27 @@
     consumed = lib.genAttrs (lib.concatMap crossPackageDeps (builtins.attrNames data.${name}.units)) (_: true);
     doctests = builtins.filter (lib.hasSuffix " doctest") (builtins.attrNames data.${name}.units);
     runs = builtins.filter (key: builtins.elem "run" (lib.splitString " " key)) (closure name doctests);
+    localRuns = lib.optionals (builtins.length doctests > 1) (builtins.filter (key: !externalPackage (packageOf key)) runs);
+    scripts =
+      map (key:
+        if doctestPaths != null && builtins.elem key localRuns
+        then "${doctestPaths}/${key}"
+        else "${units.${key}}")
+      runs;
+    pathInputs =
+      bundle "baseline-${name}-doctest-paths" {
+        __contentAddressed = true;
+        scripts = lib.concatMapStrings (key: "${units.${key}} ${key}\n") localRuns;
+        passAsFile = ["scripts"];
+      } ''
+        mkdir -p "$out"
+        while read -r run key; do
+          mkdir -p "$out/$key/nix-support"
+          jq -c --arg store "''${run##*/}" '
+            {libraryPaths} + (if any(.libraryPaths[]; contains($store)) then {outDir, packageName} else {} end)
+          ' "$run/nix-support/baseline-unit.json" > "$out/$key/nix-support/baseline-unit.json"
+        done < "$scriptsPath"
+      '';
     independent =
       lib.mapAttrs (key: entry:
         externalPackage (packageOf key) && !lib.hasSuffix " doctest" key && lib.all (dep: independent.${dep}) (entry.deps or []))
@@ -160,13 +182,13 @@
               compileLog = builtins.placeholder "compileLog";
             }
             // lib.optionalAttrs (lib.hasSuffix " doctest" key) {
-              scripts = map (run: "${units.${run}}") runs;
+              inherit scripts;
             }
           );
         });
     units = (lib.mapAttrs makeUnit data.${name}.units) // cached.${name} or {};
   in {
-    inherit units;
+    inherit units pathInputs;
     dependencies = lib.filterAttrs (key: _: independent.${key}) units;
     reports = package: roots: let
       deps = dependencies name;

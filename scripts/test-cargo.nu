@@ -91,6 +91,29 @@ def invalid-test-settings [] {
     }
 }
 
+def doctest-paths [plan: closure, before: record] {
+    "\nconst _: u32 = 1;\n" | save -a crates/crate-0001/src/bin/crate-0001-b1.rs
+    let edited = do $plan
+    assert ($before.test."crate-0001 build-script run" != $edited.test."crate-0001 build-script run")
+    assert ($before.test."crate-0001 lib doctest" != $edited.test."crate-0001 lib doctest")
+    assert ($before.test."crate-0000 lib doctest" == $edited.test."crate-0000 lib doctest")
+
+    let script = 'crates/crate-0001/build.rs'
+    open --raw $script | str replace 'fn main() {' 'fn main() {
+    println!("cargo::rustc-link-search=native=/shared");
+    println!("cargo::rustc-link-search=native={}/local", std::env::var("OUT_DIR").unwrap());' | save -f $script
+    let changed = do $plan | get test
+    let doc = $changed."crate-0000 lib doctest"
+    assert ($doc != $edited.test."crate-0000 lib doctest")
+    let out = nix build --no-link --print-out-paths $"($doc)^out" | str trim
+    let run = nix build --no-link --print-out-paths $"($changed."crate-0001 build-script run")^out" | str trim
+    let local = open ($run | path join nix-support baseline-unit.json) | get outDir | path join local
+    let log = open --raw ($out | path join nix-support baseline-log)
+    assert ($log | split row " rustdoc " | first | str contains $local) $log
+    assert ($log | str contains "-L 'native=/shared'") $log
+    assert ($log | str contains $"-L 'native=($local)'") $log
+}
+
 def main [--dynamic] {
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
@@ -113,9 +136,11 @@ def main [--dynamic] {
             assert (($graph.bundles | columns | length) == (if $dynamic { 8 } else { 0 }))
             let before = $graph.release
             "changed" | save -f README.md
-            let after = do $plan | get release
+            let changed = do $plan
+            let after = $changed.release
             assert (($before | get "crate-0001 lib") != ($after | get "crate-0001 lib"))
             assert (($before | get "crate-0000 lib") == ($after | get "crate-0000 lib"))
+            if $dynamic { doctest-paths $plan $changed }
         }
     } finally {
         rm -rf $tmp

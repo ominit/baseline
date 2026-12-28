@@ -148,6 +148,7 @@
       import ./lib/dynamic.nix {
         inherit lib pkgs root memberPaths localPaths locked plan unitInputs;
         inherit (inputs) nixpkgs;
+        inherit (cargoSources) doctestScripts;
         inherit (git) checkouts;
       }
     else

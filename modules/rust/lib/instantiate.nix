@@ -33,6 +33,10 @@ let
     };
     inherit lib pkgs;
     dynamic = true;
+    doctestPaths =
+      if builtins.getEnv "doctestPaths" == ""
+      then null
+      else builtins.storePath (builtins.getEnv "doctestPaths");
     templates.default = template params.templates.default;
     templates.bundle = template params.templates.bundle;
     templates.crates = lib.mapAttrs (_: template) params.templates.crates;
@@ -65,6 +69,8 @@ in
       })
       units.externalStores);
   }
+  else if builtins.getEnv "collectPaths" == "1"
+  then units.${profile}.pathInputs.drvPath
   else if member != ""
   then units.members.${member}.build.drvPath
   else {

@@ -3,6 +3,7 @@
   pkgs,
   nixpkgs,
   localPaths,
+  doctestScripts,
   root,
   locked,
   memberPaths,
@@ -49,10 +50,28 @@
   instantiate = "nix-instantiate --extra-experimental-features ca-derivations --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
   paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
   sources = lib.genAttrs paths (path: serialize (unitInputs.localSource path));
-  memberSources = import ./member-source.nix {
+  inherit (import ./member-source.nix {
     inherit lib root locked;
     localPaths = paths;
-  };
+  }) memberSources scriptSources;
+  drvFile = name: args: command:
+    pkgs.runCommand "${name}.drv" (args
+      // {
+        outputHashMode = "text";
+        outputHashAlgo = "sha256";
+      })
+    command;
+  generateDrv = name: inputs: dependencies: dirs: extra:
+    drvFile name (inputs
+      // extra
+      // {
+        inherit dependencies;
+        localSources = planningInput (lib.getAttrs dirs sources);
+      }) ''
+      export HOME=$TMPDIR
+      path=$(${instantiate} --raw)
+      cp "$path" "$out"
+    '';
   graphs =
     lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf") (profile: let
       inputs = environment // {inherit profile;};
@@ -62,19 +81,16 @@
           ${instantiate} --strict --json > "$out"
         '';
       dependencies = generate "dependencies" {};
-      graph = generate "graph" {
-        inherit dependencies;
-        localSources = planningInput sources;
-      };
+      pathsDrv = generateDrv "baseline-${profile}-doctest-paths" inputs dependencies (scriptSources doctestScripts) {collectPaths = true;};
+      graph = generate "graph" ({
+          inherit dependencies;
+          localSources = planningInput sources;
+        }
+        // lib.optionalAttrs (profile == "test" && doctestScripts != []) {
+          doctestPaths = builtins.outputOf pathsDrv.outPath "out";
+        });
     in {inherit inputs dependencies graph;});
-  dynamic = profile: name: args: command: let
-    drv =
-      pkgs.runCommand "${name}.drv" (args
-        // {
-          outputHashMode = "text";
-          outputHashAlgo = "sha256";
-        })
-      command;
+  dynamic = profile: name: drv: let
     output =
       if builtins ? outputOf
       then builtins.outputOf drv.outPath "out"
@@ -89,20 +105,13 @@
       ln -s ${output} "$out"
     '';
   select = profile: name: path:
-    dynamic profile name {} ''
+    dynamic profile name (drvFile name {} ''
       cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${graphs.${profile}.graph})" "$out"
-    '';
-  package = member: version:
-    dynamic "release" "${member}-${version}" (graphs.release.inputs
-      // {
-        inherit member;
-        inherit (graphs.release) dependencies;
-        localSources = planningInput (lib.getAttrs (memberSources member) sources);
-      }) ''
-      export HOME=$TMPDIR
-      path=$(${instantiate} --raw)
-      cp "$path" "$out"
-    '';
+    '');
+  package = member: version: let
+    name = "${member}-${version}";
+  in
+    dynamic "release" name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
   member = path: let
     pkg = (lib.importTOML (root + "/${path}/Cargo.toml")).package;
     inherit (pkg) name;

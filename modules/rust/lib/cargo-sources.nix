@@ -131,14 +131,18 @@
   planTargets = forPackages localPaths targets;
 
   libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
+  hasBuildScript = path: (packages.${path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
+  hasDoctests = path: let
+    cargo = packages.${path};
+  in
+    cargo.lib.doctest or true && (cargo ? lib || (cargo.package.autolib or true && builtins.pathExists (root + "/${path}/src/lib.rs")));
+
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
     cargo =
       if path == "."
       then dependencyWorkspace
       else plannedManifest packages.${path};
-    build = cargo.package.build or (builtins.pathExists (root + "/${path}/build.rs"));
-    hasBuildScript = build != false;
   in
     {
       "Cargo.toml" = toToml (removeAttrs cargo ["bench" "bin" "example" "test"]
@@ -151,7 +155,7 @@
               autoexamples = false;
               autotests = false;
               build =
-                if hasBuildScript
+                if hasBuildScript path
                 then "build.rs"
                 else false;
             };
@@ -163,7 +167,7 @@
         });
       "src/lib.rs" = "";
     }
-    // lib.optionalAttrs hasBuildScript {"build.rs" = "fn main() {}";};
+    // lib.optionalAttrs (hasBuildScript path) {"build.rs" = "fn main() {}";};
 
   licenses = path: let
     clarified = lib.concatMap (crate: map (license: license.path) crate.license-files) (denySettings.licenses.clarify or []);
@@ -186,6 +190,9 @@
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
   inherit libName memberFiles;
+  doctestScripts =
+    lib.optionals (lib.count hasDoctests memberPaths > 1)
+    (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));
   packageName = path: packages.${path}.package.name;
   code = toSource code;
   clippy = toSource (code ++ map (file: optional (root + "/${file}")) [".clippy.toml" "clippy.toml"]);

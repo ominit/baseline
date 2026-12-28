@@ -36,6 +36,7 @@ def build-inputs [paths: record, --dynamic] {
     let outputs = nix eval --impure --json --expr $expr --argstr paths ($specs.path | to json -r) outputs | from json
     let json = $specs | reject path | to json -r | str replace -ar '/[a-z0-9]{32}-baseline-build-' '/baseline-build-'
     $outputs | zip $specs.key | reduce -f $json {|pair, text| $text | str replace -a $pair.0 $pair.1 }
+    | str replace -ar `/nix/store/[a-z0-9]{32}-baseline-test-doctest-paths/` "test "
 }
 
 export def same-plan [locked: record, generated: record] {
