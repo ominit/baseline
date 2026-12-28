@@ -60,6 +60,8 @@ def registry [] {
     let src = open --raw $manifest
     $src | str replace '[dependencies]' "[dependencies]\nmemchr.workspace = true" | save -f $manifest
     with-env {RUSTC_BOOTSTRAP: '1'} { cargo generate-lockfile --quiet }
+    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.crates.memchr.patch = "test -f Cargo.toml";' | save -f flake.nix
     project write-lock
     let base = cache snapshot
     open --raw $manifest | str replace '[dependencies]' "[dependencies]\nitoa.workspace = true" | save -f $manifest

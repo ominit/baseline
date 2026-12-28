@@ -78,14 +78,27 @@ debug = false' | save ($home | path join build.toml)
     }
 }
 
-def invalid-test-settings [] {
+def invalid-settings [] {
     let flake = open --raw flake.nix
+    let reject = {|setting expected args|
+        $flake | str replace 'packages = crates;' $"packages = crates; baseline.($setting);" | save -f flake.nix
+        let result = nix eval ...$args | complete
+        assert ($result.exit_code != 0 and ($result.stderr | str contains $expected)) $"($setting): ($result.stderr)"
+    }
     try {
+        let checks = [--json .#checks.x86_64-linux --apply builtins.attrNames]
         for option in ['env.PROBE = "yes"' 'inputs = []' 'fuzz = false' 'vm = true' 'perf = true'] {
-            $flake | str replace 'packages = crates;' $"packages = crates; baseline.rust.tests.missing.($option);" | save -f flake.nix
-            let result = nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | complete
-            assert ($result.exit_code != 0 and ($result.stderr | str contains 'baseline.rust.tests.missing')) $result.stderr
+            do $reject $"rust.tests.missing.($option)" 'baseline.rust.tests.missing' $checks
         }
+        do $reject 'rust.crates.missing.env.PROBE = "yes"' 'baseline.rust.crates.missing is set, but Cargo.lock' $checks
+        do $reject 'rust.crates.crate-0000.patch = "true"' 'baseline.rust.crates.crate-0000.patch targets a local package' $checks
+        let drv = [.#checks.x86_64-linux.test-crate-0001.drvPath]
+        for key in [CARGO_MANIFEST_DIR CARGO_MANIFEST_PATH] {
+            do $reject $"rust.tests.crate-0001.env.($key) = \"test\"" $"baseline.rust.tests.crate-0001.env.($key) is set by the test runner" $drv
+        }
+        do $reject 'rust.tests.crate-0001.env."BAD=KEY" = "test"' 'invalid environment variable name "BAD=KEY"' $drv
+        do $reject 'rust.crates.crate-0001.env."" = "test"' 'invalid environment variable name ""' $drv
+        do $reject 'devShell.env."BAD=KEY" = "test"' 'baseline.devShell.env has an invalid' [.#devShells.x86_64-linux.default.drvPath]
     } finally {
         $flake | save -f flake.nix
     }
@@ -171,7 +184,7 @@ def main [--dynamic] {
             if $dynamic { mv .cargo/config.toml .cargo/config }
             project relock
             if not $dynamic { home $tmp }
-            invalid-test-settings
+            invalid-settings
             let checks = [cargo-test test-crate-0001 clippy doc] | each { $".#checks.x86_64-linux.($in)" }
             nix build --no-link ...$checks
             let plan = {|| units rebuilds $"path:($dir)" ($tmp | path join graph) --bundles }

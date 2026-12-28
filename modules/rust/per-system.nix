@@ -10,7 +10,17 @@
   ...
 }: let
   dynamic = cfg.dynamicDerivations.enable;
-  settings = config.baseline.rust;
+  settings = import ./lib/settings.nix {
+    inherit lib locked;
+    rust = config.baseline.rust;
+    members = builtins.attrNames units.members;
+    candidates = map cargoSources.packageName (
+      if dynamic
+      then memberPaths
+      else localPaths
+    );
+  };
+  inherit (settings) tests perf;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   withMold = stdenv:
@@ -22,23 +32,6 @@
   manifest = lib.importTOML (root + "/Cargo.toml");
   memberPaths = manifest.workspace.members;
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
-
-  validateTests = members: tests: let
-    unknown = builtins.attrNames (removeAttrs tests members);
-  in
-    if tests == {} || unknown == []
-    then tests
-    else throw "baseline: baseline.rust.tests.${builtins.head unknown} is set, but there is no test target for ${builtins.head unknown}.";
-  perf = let
-    candidates = map cargoSources.packageName (
-      if dynamic
-      then memberPaths
-      else localPaths
-    );
-    requested = lib.filterAttrs (_: test: test.perf) settings.tests;
-  in
-    builtins.attrNames (validateTests candidates requested);
-  tests = validateTests (builtins.attrNames units.members) settings.tests;
 
   lockedPlan = import ./lib/locked-plan.nix {
     inherit lib root cargoSources cargoConfig rustToolchain perf;

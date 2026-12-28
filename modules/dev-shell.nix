@@ -16,9 +16,8 @@
         internal = true;
         description = "Libraries of the default dev shell.";
       };
-      env = lib.mkOption {
-        type = lib.types.attrsOf lib.types.str;
-        default = {};
+      env = import ./env-option.nix {inherit lib;} {
+        path = "baseline.devShell.env";
         description = "Environment variables of the default dev shell.";
       };
       stdenv = lib.mkOption {

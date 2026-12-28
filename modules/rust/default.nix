@@ -6,6 +6,7 @@
   ...
 }: let
   cfg = config.baseline.rust;
+  envOption = import ../env-option.nix {inherit lib;};
   root = /. + builtins.unsafeDiscardStringContext self.outPath;
   tomlValue = with lib.types;
     nullOr (oneOf [bool int float str path (attrsOf tomlValue) (listOf tomlValue)])
@@ -67,14 +68,13 @@ in {
             description = "Programs on the PATH of the build of every crate.";
           };
 
-          env = lib.mkOption {
-            type = lib.types.attrsOf lib.types.str;
-            default = {};
+          env = envOption {
+            path = "baseline.rust.env";
             description = "Environment variables of the build of every crate.";
           };
 
           crates = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.submodule {
+            type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
               options = {
                 buildInputs = lib.mkOption {
                   type = lib.types.listOf lib.types.package;
@@ -86,9 +86,8 @@ in {
                   default = [];
                   description = "Programs on the PATH of the crate's build.";
                 };
-                env = lib.mkOption {
-                  type = lib.types.attrsOf lib.types.str;
-                  default = {};
+                env = envOption {
+                  path = "baseline.rust.crates.${name}.env";
                   description = "Environment variables of the crate's build.";
                 };
                 patch = lib.mkOption {
@@ -97,22 +96,26 @@ in {
                   description = "Commands that change the crate's source before it builds, run in its directory.";
                 };
               };
-            });
+            }));
             default = {};
             description = "Build settings by crate name, which only that crate's builds get. The dev shell and cargo's checks get the inputs and env of every crate.";
           };
 
           tests = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.submodule ({config, ...}: {
+            type = lib.types.attrsOf (lib.types.submodule ({
+              config,
+              name,
+              ...
+            }: {
               options = {
                 inputs = lib.mkOption {
                   type = lib.types.listOf lib.types.package;
                   default = [];
                   description = "Packages on the PATH of the tests.";
                 };
-                env = lib.mkOption {
-                  type = lib.types.attrsOf lib.types.str;
-                  default = {};
+                env = envOption {
+                  path = "baseline.rust.tests.${name}.env";
+                  reserved = ["CARGO_MANIFEST_DIR" "CARGO_MANIFEST_PATH"];
                   description = "Environment variables of the tests.";
                 };
                 fuzz = lib.mkOption {

@@ -97,8 +97,6 @@
   in
     if patch == ""
     then fetched
-    else if fetched.root != null
-    then throw "baseline: ${key} is in the workspace, so change its source instead of patching it"
     else {
       dir = "${patched}${relative}";
       root = null;
