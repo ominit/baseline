@@ -25,8 +25,9 @@ FORCED = { value = "forced", force = true }' | save -a .cargo/config.toml
     mkdir crates/crate-0001/tests
     '#[test]
 fn cargo_environment() {
-    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_crate-0001-b1"));
-    assert!(exe.ends_with("crate-0001-b1"));
+    let exe = env!("CARGO_BIN_EXE_crate-0001-b1");
+    assert_eq!(std::env::var("CARGO_BIN_EXE_crate-0001-b1").unwrap(), exe);
+    assert!(std::path::Path::new(exe).ends_with("crate-0001-b1"));
     assert!(std::process::Command::new(exe).output().unwrap().status.success());
     assert_eq!(std::env::var("RUST_BACKTRACE").unwrap(), "full");
     assert_eq!(std::env::var("CHOICE").unwrap(), "runner");

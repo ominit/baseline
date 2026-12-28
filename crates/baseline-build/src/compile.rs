@@ -461,24 +461,22 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         rustc.env("OUT_DIR", run.info["outDir"].as_str().unwrap_or_default());
     }
     rustc.args(extern_args(unit, &target, &compiled));
+    let mut bin_env = BTreeMap::new();
     if matches!(target.kind, Kind::Test | Kind::Bench) {
-        let mut bins: BTreeMap<&str, String> = compiled
-            .iter()
-            .filter(|dep| dep.kind() == "bin" && dep.package() == unit.package)
-            .map(|dep| {
-                (
-                    dep.info["name"].as_str().unwrap_or_default(),
-                    dep.info["bin"].as_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
+        for dep in &compiled {
+            if dep.kind() == "bin" && dep.package() == unit.package {
+                let name = dep.info["name"].as_str().unwrap_or_default();
+                let path = dep.info["bin"].as_str().unwrap_or_default();
+                bin_env.insert(format!("CARGO_BIN_EXE_{name}"), path.to_owned());
+            }
+        }
         for name in unit.manifest.declared_bins() {
-            bins.entry(name)
+            bin_env
+                .entry(format!("CARGO_BIN_EXE_{name}"))
                 .or_insert_with(|| out.join(name).to_string_lossy().into_owned());
         }
-        for (name, path) in bins {
-            rustc.env(format!("CARGO_BIN_EXE_{name}"), path);
-        }
+        rustc.env_defaults(&bin_env);
+        rustc.env("CARGO_TARGET_TMPDIR", "/tmp");
     }
     if unit.root.is_none() {
         rustc.args(["--cap-lints", "warn"]);
@@ -489,9 +487,6 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
     }
     if unit.primary {
         rustc.env("CARGO_PRIMARY_PACKAGE", "1");
-    }
-    if matches!(target.kind, Kind::Test | Kind::Bench) {
-        rustc.env("CARGO_TARGET_TMPDIR", "/tmp");
     }
     rustc.arg("--force-warn=unused_crate_dependencies");
 
@@ -569,6 +564,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
     }
     let (env, defaults) = if test {
         let mut env = test_env(unit, host, &runs, &compiled, native_dirs);
+        env.extend(bin_env);
         let mut defaults = BTreeMap::new();
         for (name, value, force) in config.variables() {
             let target = if *force { &mut env } else { &mut defaults };
