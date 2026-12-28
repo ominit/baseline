@@ -139,6 +139,24 @@ fn own_manifest() {
     nix build --no-link ...$checks
 }
 
+def implicit-member [] {
+    open Cargo.toml | update workspace.members { where $it != "crates/crate-0000" } | save -f Cargo.toml
+    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.crate-0000.env.PROBE = "implicit";' | save -f flake.nix
+    '
+#[test]
+fn configured_member() {
+    assert_eq!(std::env::var("PROBE").unwrap(), "implicit");
+}
+' | save -a crates/crate-0000/src/lib.rs
+    project relock
+    nix build --no-link .#checks.x86_64-linux.test-crate-0000
+    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.crate-0000.perf = true;' | save -f flake.nix
+    project write-lock
+    nix build --no-link .#checks.x86_64-linux.test-crate-0000.perf
+}
+
 def main [--dynamic] {
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
@@ -168,6 +186,8 @@ def main [--dynamic] {
             if $dynamic {
                 doctest-paths $plan $changed
                 isolated-tests $tmp
+            } else {
+                implicit-member
             }
         }
     } finally {

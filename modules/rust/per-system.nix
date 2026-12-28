@@ -23,14 +23,22 @@
   memberPaths = manifest.workspace.members;
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
-  memberNames = map cargoSources.packageName memberPaths;
-  tests = let
-    unknown = builtins.attrNames (removeAttrs settings.tests memberNames);
+  validateTests = members: tests: let
+    unknown = builtins.attrNames (removeAttrs tests members);
   in
-    if unknown == []
-    then settings.tests
-    else throw "baseline: baseline.rust.tests.${builtins.head unknown} is set, but the workspace has no member ${builtins.head unknown}.";
-  perf = builtins.attrNames (lib.filterAttrs (_: test: test.perf) tests);
+    if tests == {} || unknown == []
+    then tests
+    else throw "baseline: baseline.rust.tests.${builtins.head unknown} is set, but there is no test target for ${builtins.head unknown}.";
+  perf = let
+    candidates = map cargoSources.packageName (
+      if dynamic
+      then memberPaths
+      else localPaths
+    );
+    requested = lib.filterAttrs (_: test: test.perf) settings.tests;
+  in
+    builtins.attrNames (validateTests candidates requested);
+  tests = validateTests (builtins.attrNames units.members) settings.tests;
 
   lockedPlan = import ./lib/locked-plan.nix {
     inherit lib root cargoSources cargoConfig rustToolchain perf;
