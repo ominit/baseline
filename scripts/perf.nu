@@ -19,7 +19,12 @@ export def invalid-paths [paths: list<string>, --store: string = "auto"]: nothin
     if ($paths | is-empty) {
         return []
     }
-    ^nix-store --store $store --check-validity --print-invalid ...$paths | lines
+    let result = ^nix-store --store $store --check-validity --print-invalid ...$paths | complete
+    if $result.exit_code != 0 {
+        error make {msg: $"checking paths in ($store) failed:\n($result.stderr)"}
+    }
+    if $result.stderr != "" { print -en $result.stderr }
+    $result.stdout | lines
 }
 
 def matching [rows: table, column: string, values: list<string>, --invert]: nothing -> table {

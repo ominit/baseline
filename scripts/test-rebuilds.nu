@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
-use std assert
+use std/assert
+use perf.nu
 use project.nu
 
 const command = path self rebuilds.nu
@@ -67,6 +68,7 @@ def test [--dynamic] {
 def main [--dynamic] {
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
+    assert error { perf invalid-paths [$baseline] --store 'unsupported://' }
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen
     let tmp = mktemp -d
     try {
