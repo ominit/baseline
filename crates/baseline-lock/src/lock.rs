@@ -1,5 +1,6 @@
 mod cargo;
 pub mod dirs;
+mod home;
 mod units;
 
 use std::collections::hash_map::Entry;
@@ -119,33 +120,37 @@ fn passes_to_cargo(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-/// Runs cargo in `root` and parses what it prints as JSON. With `sources`, cargo runs without the
-/// network.
-fn cargo_json(
-    root: &Path,
-    sources: Option<&Sources>,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> io::Result<Value> {
-    let mut command = Command::new("cargo");
-    for (name, _) in std::env::vars_os() {
-        if !name.to_str().is_some_and(passes_to_cargo) {
-            command.env_remove(name);
+struct Cargo<'a> {
+    root: &'a Path,
+    sources: Option<&'a Sources>,
+    home: Option<tempfile::TempDir>,
+}
+
+impl Cargo<'_> {
+    fn json(&self, args: &[&str], env: &[(&str, &str)]) -> io::Result<Value> {
+        let mut command = Command::new("cargo");
+        for (name, _) in std::env::vars_os() {
+            if !name.to_str().is_some_and(passes_to_cargo) {
+                command.env_remove(name);
+            }
         }
-    }
-    command
-        .current_dir(root)
-        .envs(env.iter().copied())
-        .args(args)
-        .arg("--locked");
-    if let Some(sources) = sources {
         command
-            .arg("--offline")
-            .arg("--config")
-            .arg(&sources.config);
+            .current_dir(self.root)
+            .envs(env.iter().copied())
+            .args(args)
+            .arg("--locked");
+        if let Some(home) = &self.home {
+            command.env("CARGO_HOME", home.path());
+        }
+        if let Some(sources) = self.sources {
+            command
+                .arg("--offline")
+                .arg("--config")
+                .arg(&sources.config);
+        }
+        let stdout = run(&mut command)?;
+        serde_json::from_slice(&stdout).map_err(|error| invalid(format!("{command:?}: {error}")))
     }
-    let stdout = run(&mut command)?;
-    serde_json::from_slice(&stdout).map_err(|error| invalid(format!("{command:?}: {error}")))
 }
 
 fn host(root: &Path) -> io::Result<String> {
@@ -159,13 +164,13 @@ fn host(root: &Path) -> io::Result<String> {
 
 /// The unit graph of a cargo command. The graph is unstable, so it takes `RUSTC_BOOTSTRAP`, which
 /// builds that read it would see as a nightly compiler. Nothing is built here.
-fn unit_graph(root: &Path, sources: Option<&Sources>, args: &[&str]) -> io::Result<Value> {
+fn unit_graph(cargo: &Cargo, args: &[&str]) -> io::Result<Value> {
     let args: Vec<&str> = args
         .iter()
         .copied()
         .chain(["--unit-graph", "-Z", "unstable-options"])
         .collect();
-    cargo_json(root, sources, &args, &[("RUSTC_BOOTSTRAP", "1")])
+    cargo.json(&args, &[("RUSTC_BOOTSTRAP", "1")])
 }
 
 fn prefetch_git(url: &str, commit: &str) -> io::Result<String> {
@@ -291,12 +296,7 @@ fn unit_packages<'a>(
         .collect()
 }
 
-fn perf_graph(
-    root: &Path,
-    sources: Option<&Sources>,
-    metadata: &Value,
-    perf: &[String],
-) -> io::Result<Option<Value>> {
+fn perf_graph(cargo: &Cargo, metadata: &Value, perf: &[String]) -> io::Result<Option<Value>> {
     let array = |name: &str| metadata[name].as_array().into_iter().flatten();
     let members: Vec<&str> = array("packages")
         .filter(|package| {
@@ -312,7 +312,7 @@ fn perf_graph(
         .into_iter()
         .chain(members.into_iter().flat_map(|member| ["--package", member]))
         .collect();
-    unit_graph(root, sources, &args).map(Some)
+    unit_graph(cargo, &args).map(Some)
 }
 
 pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Result<Value> {
@@ -322,14 +322,21 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
             "baseline plans builds for {HOST}, which cannot be worked out on {host}"
         )));
     }
+    let cargo = &Cargo {
+        root,
+        sources,
+        home: if sources.is_none() {
+            home::isolated()?
+        } else {
+            None
+        },
+    };
     let (metadata, graphs) = thread::scope(|scope| {
         let graphs = GRAPHS.map(|(name, args)| {
-            let graph = scope.spawn(move || unit_graph(root, sources, args));
+            let graph = scope.spawn(move || unit_graph(cargo, args));
             (name, graph)
         });
-        let metadata = cargo_json(
-            root,
-            sources,
+        let metadata = cargo.json(
             &["metadata", "--format-version", "1", "--all-features"],
             &[],
         );
@@ -341,7 +348,7 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
         .into_iter()
         .map(|(name, graph)| Ok((name, graph?)))
         .collect::<io::Result<Vec<_>>>()?;
-    if let Some(graph) = perf_graph(root, sources, &metadata, perf)? {
+    if let Some(graph) = perf_graph(cargo, &metadata, perf)? {
         graphs.push((PERF, graph));
     }
     let unit_packages = unit_packages(&metadata, &graphs)?;
