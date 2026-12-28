@@ -24,10 +24,13 @@
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
   memberNames = map cargoSources.packageName memberPaths;
-  perf =
-    lib.filter (name:
-      lib.assertMsg (builtins.elem name memberNames) "baseline: baseline.rust.tests.${name}.perf is set, but the workspace has no member ${name}.")
-    (builtins.attrNames (lib.filterAttrs (_: test: test.perf) settings.tests));
+  tests = let
+    unknown = builtins.attrNames (removeAttrs settings.tests memberNames);
+  in
+    if unknown == []
+    then settings.tests
+    else throw "baseline: baseline.rust.tests.${builtins.head unknown} is set, but the workspace has no member ${builtins.head unknown}.";
+  perf = builtins.attrNames (lib.filterAttrs (_: test: test.perf) tests);
 
   lockedPlan = import ./lib/locked-plan.nix {
     inherit lib root cargoSources cargoConfig rustToolchain perf;
@@ -185,7 +188,7 @@
   };
 
   testSettings = name: let
-    test = settings.tests.${name} or {};
+    test = tests.${name} or {};
   in {
     inputs = test.inputs or [];
     env = {SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";} // test.env or {};
@@ -193,7 +196,7 @@
     perf = test.perf or false;
     vm = test.vm or false;
   };
-  testBinaries = lib.mapAttrs (_: member: member.testBinaries) units.members;
+  testBinaries = builtins.seq tests (lib.mapAttrs (_: member: member.testBinaries) units.members);
 
   guests =
     lib.mapAttrs (name: binaries:

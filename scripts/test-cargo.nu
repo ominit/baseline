@@ -78,6 +78,19 @@ debug = false' | save ($home | path join build.toml)
     }
 }
 
+def invalid-test-settings [] {
+    let flake = open --raw flake.nix
+    try {
+        for option in ['env.PROBE = "yes"' 'inputs = []' 'fuzz = false' 'vm = true' 'perf = true'] {
+            $flake | str replace 'packages = crates;' $"packages = crates; baseline.rust.tests.missing.($option);" | save -f flake.nix
+            let result = nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | complete
+            assert ($result.exit_code != 0 and ($result.stderr | str contains 'baseline.rust.tests.missing')) $result.stderr
+        }
+    } finally {
+        $flake | save -f flake.nix
+    }
+}
+
 def main [--dynamic] {
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
@@ -92,6 +105,7 @@ def main [--dynamic] {
             if $dynamic { mv .cargo/config.toml .cargo/config }
             project relock
             if not $dynamic { home $tmp }
+            invalid-test-settings
             let checks = [cargo-test test-crate-0001 clippy doc] | each { $".#checks.x86_64-linux.($in)" }
             nix build --no-link ...$checks
             let plan = {|| units rebuilds $"path:($dir)" ($tmp | path join graph) --bundles }
