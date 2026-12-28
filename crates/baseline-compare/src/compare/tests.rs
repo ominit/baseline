@@ -71,6 +71,7 @@ fn order_matters_within_a_sequence() {
         ("--codegen=opt-level=1", "-Copt-level=3"),
         ("-O", "-C opt-level=0"),
         ("--deny=unused", "-A unused_imports"),
+        ("--cap-lints=warn", "--cap-lints deny"),
         ("--remap-path-prefix=a=b", "--remap-path-prefix=a=c"),
     ] {
         let cargo = command(&format!("rustc src/main.rs {first} {second}"));
@@ -107,10 +108,10 @@ fn script_arguments_are_positional() {
 #[test]
 fn independent_flags_may_move_between_sequences() {
     let cargo = command(
-        "rustc src/main.rs -la --cfg x -L native=a --cfg y -C opt-level=3 -lb -C debuginfo=1 --warn=unused",
+        "rustc src/main.rs -la --cfg x -L native=a --cfg y -C opt-level=3 -lb -C debuginfo=1 --warn=unused --cap-lints warn",
     );
     let baseline = command(
-        "rustc src/main.rs -Wunused -Cdebuginfo=1 --cfg y -la -lb -Ldependency=deps -Lnative=a -Copt-level=3 --cfg x",
+        "rustc src/main.rs --cap-lints=warn -Wunused -Cdebuginfo=1 --cfg y -la -lb -Ldependency=deps -Lnative=a -Copt-level=3 --cfg x",
     );
     assert_eq!(compare(&cargo, &baseline).matching, 1);
 }

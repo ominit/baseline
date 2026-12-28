@@ -89,6 +89,7 @@ pub enum Sequence {
     Libraries,
     SearchPaths,
     Lints,
+    CapLints,
     Remaps,
     Codegen(String),
     Unstable(String),
@@ -107,6 +108,7 @@ impl Arg {
             "-l" => Some(Sequence::Libraries),
             "-L" => Some(Sequence::SearchPaths),
             "-A" | "-D" | "-F" | "-W" | "--force-warn" => Some(Sequence::Lints),
+            "--cap-lints" => Some(Sequence::CapLints),
             "--remap-path-prefix" => Some(Sequence::Remaps),
             "-C" => Some(Sequence::Codegen(match key {
                 "link-args" | "link_args" => "link-arg".into(),
