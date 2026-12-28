@@ -34,6 +34,14 @@ fn cargo_environment() {
     assert_eq!(std::env::var("FORCED").unwrap(), "forced");
     assert_eq!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("CARGO_PKG_README"))), "hello");
     assert_eq!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("CARGO_PKG_LICENSE_FILE"))), "terms");
+    let member = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    assert_eq!(member, std::env::current_dir().unwrap());
+    assert_eq!(member.join("Cargo.toml"), std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_PATH").unwrap()));
+    for (key, expected) in [("CARGO_PKG_README", "hello"), ("CARGO_PKG_LICENSE_FILE", "terms")] {
+        let path = member.join(std::env::var_os(key).unwrap());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+    }
+    std::fs::write(member.join("scratch"), "ok").unwrap();
 }
 ' | save crates/crate-0001/tests/environment.rs
     'fn main() {

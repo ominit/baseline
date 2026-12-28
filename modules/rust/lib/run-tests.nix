@@ -12,8 +12,12 @@
     export RUST_BACKTRACE=1
 
     work=$(mktemp -d)
-    cp -r "$binaries/src/." "$work"
+    member=$(readlink -f "$binaries/src")
+    relative=''${member#${builtins.storeDir}/}
+    root=${builtins.storeDir}/''${relative%%/*}
+    cp -r "$root/." "$work"
     chmod -R u+w "$work"
+    work+=''${member#"$root"}
     cd "$work"
 
     outer=''${LD_LIBRARY_PATH-}
