@@ -78,7 +78,7 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
         let settings = $crates | get $pair.0
         let binaries = $pair.1 | each {|drv| $built | where drvPath == $drv | first | get outputs.out | path expand }
         let sides = $binaries | each {|path| {binaries: $path env: $settings.env} }
-        let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.test } }
+        let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id } }
         {name: $pair.0 sides: $sides tests: $tests}
     }
     if ($compared | all { ($in.tests | flatten | is-empty) }) {
@@ -107,11 +107,11 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
                 $failed = true
                 continue
             }
-            print (report $test.test $samples ("instructions" in $events))
+            print (report $test.id $samples ("instructions" in $events))
         }
         let ids = $shared | get id
-        for test in ($new | where id not-in $ids) { print $"  ($test.test) isn't in ($against), not compared" }
-        for test in ($old | where id not-in $ids) { print $"  ($test.test) is only in ($against), not compared" }
+        for test in ($new | where id not-in $ids) { print $"  ($test.id) isn't in ($against), not compared" }
+        for test in ($old | where id not-in $ids) { print $"  ($test.id) is only in ($against), not compared" }
     }
     if $failed { 1 } else { 0 }
 }
@@ -132,14 +132,14 @@ def tests [tmp: path, side: record]: nothing -> table<id: string, file: string, 
             error make {msg: $"($binary.target.name) can't list its tests:\n($list.stderr)"}
         }
         $list.stdout | lines | parse "{test}: test" | each {|row|
-            {id: $"($binary.target.kind) ($binary.target.name) ($row.test)" file: $binary.file test: $row.test}
+            {id: $"($binary.target.kind):($binary.target.name)::($row.test)" file: $binary.file test: $row.test}
         }
     } | flatten
 }
 
 def counters [output: string]: nothing -> record {
     $output
-    | parse -r '(?m)^ *(?<value>[\d.]+) +(?<event>duration_time|task-clock-ns|instructions|seconds time elapsed|KiB)\b'
+    | parse -r '(?m)^ *(?<value>[\d.]+) +(?<event>duration_time|task-clock-ns|instructions|KiB)\b'
     | where { $in.event not-in [instructions task-clock-ns] or $in.value != "0" }
     | reduce --fold {} {|row counts| $counts | insert $row.event $row.value }
 }
@@ -179,13 +179,8 @@ def reading [counts: record, mode: string]: nothing -> record {
     if $counts.task-clock-ns? == null {
         error make {msg: "perf didn't count CPU time. Check kernel.perf_event_paranoid."}
     }
-    let wall = if $mode == "sections" {
-        ($counts.duration_time | into int) / 1000
-    } else {
-        ($counts."seconds time elapsed" | into float) * 1000000
-    }
     {
-        wall: $wall
+        wall: (($counts.duration_time | into int) / 1000)
         cpu: (($counts.task-clock-ns | into int) / 1000)
         instructions: (if $counts.instructions? != null { $counts.instructions | into int })
         memory: ($counts.KiB | into int)
@@ -198,7 +193,7 @@ def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]
         let result = measure $tmp ($sides | get $index) $test $events $mode
         if $result == null {
             let side = if $index == 0 { "the comparison revision" } else { "the working copy" }
-            print -e $"  ($test.test) failed in ($side)"
+            print -e $"  ($test.id) failed in ($side)"
         }
         $result
     }

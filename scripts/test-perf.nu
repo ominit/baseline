@@ -34,6 +34,7 @@ crate-0000 = { path = "../crate-0000" }
 baseline-perf = { path = "../baseline-perf" }
 ' | save crates/speed/Cargo.toml
     '' | save crates/speed/src/lib.rs
+    '#[test] fn steady() {}' | save crates/speed/tests/other.rs
     let manifest = open Cargo.toml
     $manifest | update workspace.members { append [crates/speed crates/baseline-perf] } | to toml | save -f Cargo.toml
 }
@@ -54,7 +55,7 @@ def --wrapped perf [...args: string]: nothing -> record {
 }
 
 def results [output: string, name: string]: nothing -> string {
-    let block = $output | lines | skip until { $in starts-with $"  ($name) " }
+    let block = $output | lines | skip until { $in starts-with $"  test:speed::($name) " }
     $block | first | append ($block | skip 1 | take while { $in starts-with "    " }) | str join "\n"
 }
 
@@ -126,7 +127,7 @@ def test [compare: path, --dynamic] {
     assert $units.ok $units.report
     nix build --no-link .#checks.x86_64-linux.test-speed
     let binaries = nix build --no-link --print-out-paths .#checks.x86_64-linux.test-speed.perf | str trim
-    let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test | first | get file
+    let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test and target.name == speed | first | get file
     let test = $binaries | path join tests $file
     sections $test
     for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {
@@ -149,6 +150,7 @@ def test [compare: path, --dynamic] {
     let result = perf --against HEAD
     assert ($result.exit_code == 0) $result.stderr
     let lines = $result.stdout | lines
+    assert ($result.stdout | str contains 'test:other::steady') $result.stdout
     let changing = results $result.stdout changing
     assert ($changing =~ 'wall time.*faster' and $changing =~ 'memory.*less') $changing
     let steady = results $result.stdout steady
@@ -169,11 +171,14 @@ def test [compare: path, --dynamic] {
     let one_side = results $result.stdout one_side
     assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*slower') $one_side
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
-    assert ("  added isn't in HEAD, not compared" in $lines) $result.stdout
+    assert ("  test:speed::added isn't in HEAD, not compared" in $lines) $result.stdout
     assert (not ($result.stdout | str contains 'ignored')) $result.stdout
     commit 'Speed up'
 
     write-tests
+    let result = perf --against HEAD test:other::steady
+    assert ($result.exit_code == 0 and ($result.stdout | str contains 'test:other::steady')) $result.stderr
+    assert (not ($result.stdout | str contains 'test:speed::steady')) $result.stdout
     let result = perf --against HEAD changing
     let changing = results $result.stdout changing
     assert ($changing =~ 'wall time.*slower' and $changing =~ 'memory.*more') $changing

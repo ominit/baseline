@@ -3,6 +3,9 @@
   pkgs,
 }: let
   jq = lib.getExe pkgs.jq;
+  wholeTest = pkgs.runCommandCC "baseline-time-whole-test" {} ''
+    $CC -O2 -Wall -Werror ${./time-test.c} -o "$out"
+  '';
   prepare = ''
     set -euo pipefail
     binaries=$1
@@ -53,12 +56,18 @@ in {
     fi
 
     results=$(mktemp -d)
-    if [ "$5" = sections ]; then
-      export BASELINE_PERF_PROTOCOL=1
-      export BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack"
-      mkfifo "$BASELINE_PERF_CONTROL" "$BASELINE_PERF_ACK"
-      stat+=(-D -1 --control "fifo:$BASELINE_PERF_CONTROL,$BASELINE_PERF_ACK")
+    if [ "$5" = whole ]; then
+      ${wholeTest} "$4" "$test" "$3" 2>"$results/log" || {
+        status=$?
+        cat "$results/log" >&2
+        exit "$status"
+      }
+      exit 0
     fi
+    export BASELINE_PERF_PROTOCOL=1
+    export BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack"
+    mkfifo "$BASELINE_PERF_CONTROL" "$BASELINE_PERF_ACK"
+    stat+=(-D -1 --control "fifo:$BASELINE_PERF_CONTROL,$BASELINE_PERF_ACK")
     if ! "''${stat[@]}" -e "$4" -o "$results/stats" -- \
       ${lib.getExe pkgs.time} --quiet --format '%M KiB' --output "$results/memory" \
       "$test" --exact "$3" > "$results/log" 2>&1; then
