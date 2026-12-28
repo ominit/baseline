@@ -20,13 +20,31 @@
     };
   config = optional (root + "/.cargo");
   lockFile = root + "/Cargo.lock";
+  packageFile = path: field: let
+    setting = packages.${path}.package.${field} or null;
+    inherited = setting.workspace or false;
+    file =
+      if inherited
+      then manifest.workspace.package.${field} or null
+      else setting;
+    base =
+      if inherited
+      then root
+      else root + "/${path}";
+  in
+    lib.optional (lib.isString file) (base + "/${file}");
+  memberFiles = path:
+    lib.fileset.unions (
+      [(root + "/${path}")]
+      ++ map optional (packageFile path "readme" ++ packageFile path "license-file")
+    );
   code =
     [
       config
       lockFile
       (root + "/Cargo.toml")
     ]
-    ++ map (path: root + "/${path}") localPaths;
+    ++ map memberFiles localPaths;
 
   writeFiles = name: source: files:
     runCommand name {} ''
@@ -148,16 +166,13 @@
     // lib.optionalAttrs hasBuildScript {"build.rs" = "fn main() {}";};
 
   licenses = path: let
-    package = packages.${path}.package or {};
-    file = package.license-file or null;
     clarified = lib.concatMap (crate: map (license: license.path) crate.license-files) (denySettings.licenses.clarify or []);
   in
     map (name: root + "/${path}/${name}") (
       builtins.attrNames (lib.filterAttrs (name: type: type != "directory" && (lib.hasPrefix "LICENSE" name || lib.hasPrefix "COPYING" name)) (builtins.readDir (root + "/${path}")))
       ++ clarified
-      ++ lib.optional (lib.isString file) file
     )
-    ++ lib.optional (lib.isAttrs file) (root + "/${manifest.workspace.package.license-file}");
+    ++ packageFile path "license-file";
   metadata =
     [
       config
@@ -170,7 +185,7 @@
     ++ map (path: root + "/${path}/Cargo.toml") localPaths
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
-  inherit libName;
+  inherit libName memberFiles;
   packageName = path: packages.${path}.package.name;
   code = toSource code;
   clippy = toSource (code ++ map (file: optional (root + "/${file}")) [".clippy.toml" "clippy.toml"]);
@@ -183,7 +198,7 @@ in {
   inherit planManifests planTargets;
   plan = writeFiles "plan-source" (toSource [config lockFile]) (planTargets // lib.mapAttrs (_: toToml) planManifests);
 
-  dependencies = writeFiles "dependencies-source" (toSource ([config lockFile] ++ map (path: root + "/${path}") otherPaths)) (
+  dependencies = writeFiles "dependencies-source" (toSource ([config lockFile] ++ map memberFiles otherPaths)) (
     {"Cargo.toml" = toToml dependencyWorkspace;}
     // forPackages memberPaths stub
   );

@@ -125,7 +125,10 @@
   unitInputs = {
     unitTemplate = ./lib/unit-template.nix;
     inherit (stdenv) shell;
-    localSource = import ./lib/local-source.nix {inherit lib pkgs root workspaceManifest;};
+    localSource = import ./lib/local-source.nix {
+      inherit lib pkgs root workspaceManifest;
+      inherit (cargoSources) memberFiles;
+    };
     templates = {
       default = environment settings;
       bundle = (pkgs.runCommand "baseline-bundle" {nativeBuildInputs = [pkgs.jq pkgs.perl];} "").drvAttrs;

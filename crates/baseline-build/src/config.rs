@@ -128,6 +128,10 @@ impl Config {
             .collect()
     }
 
+    pub fn variables(&self) -> &[(String, String, bool)] {
+        &self.env
+    }
+
     /// The variables of `[env]` that cargo gives the processes it runs, when `is_set` says which
     /// variables cargo itself runs with. A variable that's set wins unless the config forces it.
     pub fn env(&self, is_set: impl Fn(&str) -> bool) -> BTreeMap<String, String> {

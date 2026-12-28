@@ -81,7 +81,7 @@ fn a_dependency_passed_as_rlib_and_rmeta_counts_once() {
 }
 
 #[test]
-fn paths_tests_get_from_cargo_are_set_but_not_compared() {
+fn tests_compare_binary_names_but_not_build_directories() {
     let log = |dir: &str| {
         format!(
             "     Running `CARGO_BIN_EXE_my-app={dir}/my-app CARGO_PKG_NAME=app CARGO_PKG_VERSION=1.0.0 CARGO_TARGET_TMPDIR={dir}/tmp rustc --test tests/a.rs`\n"
@@ -91,7 +91,9 @@ fn paths_tests_get_from_cargo_are_set_but_not_compared() {
     let b = units(&parse(&log("/b")).expect("parsed")).expect("units");
     assert_eq!(a, b);
     assert_eq!(a[0].env["CARGO_TARGET_TMPDIR"], "<CARGO_TARGET_TMPDIR>");
-    assert_eq!(a[0].env["CARGO_BIN_EXE_my-app"], "<CARGO_BIN_EXE_my-app>");
+    assert_eq!(a[0].env["CARGO_BIN_EXE_my-app"], "my-app");
+    let wrong = log("/a").replace("/my-app", "/my_app-123");
+    assert_ne!(a, units(&parse(&wrong).expect("parsed")).expect("units"));
 }
 
 #[test]

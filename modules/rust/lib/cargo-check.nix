@@ -23,13 +23,13 @@
         buildInputs = native.buildInputs or [];
         postPatch = ''
           diff -u ${cargoDeps}/Cargo.lock Cargo.lock
-          mkdir -p .cargo
-          cat ${cargoDeps}/.cargo/config.toml >> .cargo/config.toml
         '';
         env = native.env or {} // env;
         buildPhase = ''
           export HOME="$TMPDIR/home"
-          mkdir -p "$HOME"
+          export CARGO_HOME="$HOME/.cargo"
+          mkdir -p "$CARGO_HOME"
+          ln -s ${cargoDeps}/.cargo/config.toml "$CARGO_HOME/config.toml"
           export CARGO_TARGET_DIR="$TMPDIR/target"
           export CARGO_TERM_COLOR=always
           export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"

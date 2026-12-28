@@ -170,7 +170,6 @@ fn test_env(
         }
     }
     host::package_env(&mut process, unit);
-    process.env_defaults(&host.env);
     process.env
 }
 
@@ -530,7 +529,18 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
     fs::create_dir_all(out)?;
     let unused = rustc.compile()?;
 
-    let files = files(&target, test, out, &hash);
+    let mut files = files(&target, test, out, &hash);
+    if !test && target.kind == Kind::Bin {
+        let dir = out.join("bin");
+        fs::create_dir(&dir)?;
+        for (kind, file) in &mut files {
+            if kind == "bin" {
+                let named = dir.join(&target.name);
+                fs::rename(&*file, &named)?;
+                *file = named;
+            }
+        }
+    }
     let path = |kinds: &[&str]| -> Vec<String> {
         files
             .iter()
@@ -550,10 +560,16 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
                 .into_owned(),
         );
     }
-    let env = if test {
-        test_env(unit, host, &runs, &compiled, native_dirs)
+    let (env, defaults) = if test {
+        let mut env = test_env(unit, host, &runs, &compiled, native_dirs);
+        let mut defaults = BTreeMap::new();
+        for (name, value, force) in config.variables() {
+            let target = if *force { &mut env } else { &mut defaults };
+            target.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+        (env, defaults)
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), BTreeMap::new())
     };
     let info = json!({
         "package": unit.package,
@@ -573,6 +589,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         "searchPaths": search_paths,
         "toLink": to_link,
         "testEnv": env,
+        "testEnvDefaults": defaults,
     });
     let line = match (&unit.metadata, &unit.root) {
         (Some(_), Some(root)) => line.replace(root.to_string_lossy().as_ref(), "/workspace"),

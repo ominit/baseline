@@ -65,12 +65,6 @@ const IGNORED_OPTIONS: &[&str] = &[
 
 const IGNORED_CODEGEN: &[&str] = &["metadata=", "extra-filename=", "incremental="];
 
-/// Variables that must be set, to a path that differs between any two builds: a scratch
-/// directory, and the binaries of the package that an integration test runs.
-fn is_build_path(name: &str) -> bool {
-    name == "CARGO_TARGET_TMPDIR" || name.starts_with("CARGO_BIN_EXE_")
-}
-
 const IGNORED_ENV: &[&str] = &[
     "CARGO",
     "CARGO_MAKEFLAGS",
@@ -341,7 +335,9 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
             .iter()
             .filter(|(name, _)| !IGNORED_ENV.contains(&name.as_str()))
             .map(|(name, value)| {
-                let value = if is_build_path(name) {
+                let value = if name.starts_with("CARGO_BIN_EXE_") {
+                    value.rsplit('/').next().unwrap_or_default().to_owned()
+                } else if name == "CARGO_TARGET_TMPDIR" {
                     format!("<{name}>")
                 } else {
                     paths.normalize(value)

@@ -107,6 +107,17 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     }
 
     process.env_defaults(&host.env);
+    let inherited = process
+        .env
+        .get(host::DYLIB_PATH)
+        .cloned()
+        .or_else(|| env::var(host::DYLIB_PATH).ok());
+    let mut paths = host.target_libdir.clone();
+    if let Some(existing) = inherited.filter(|value| !value.is_empty()) {
+        paths.push(':');
+        paths.push_str(&existing);
+    }
+    process.env(host::DYLIB_PATH, paths);
     let line = process.line();
     eprintln!("{line}");
     let stdout = process.output(Stdio::piped())?.stdout;

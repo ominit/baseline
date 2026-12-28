@@ -280,7 +280,7 @@
           info="$unit/nix-support/baseline-unit.json"
           file=$(jq -r '.bin | split("/") | last' "$info")
           install -D "$(jq -r .bin "$info")" "$out/tests/$file"
-          jq --arg file "$file" '{($file): {name, kind, env: .testEnv}}' "$info"
+          jq --arg file "$file" '{($file): {name, kind, env: .testEnv, defaults: .testEnvDefaults}}' "$info"
         done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
       '';
   };

@@ -15,7 +15,10 @@
 
     outer=''${LD_LIBRARY_PATH-}
     load_env() {
-      eval "$(${jq} -r --arg file "$1" '.[$file].env | to_entries[] | "export \(.key)=\(.value | @sh)"' "$binaries/tests.json")"
+      eval "$(${jq} -r --arg file "$1" '
+        .[$file] | ((.defaults // {} | with_entries(select(.key as $key | env | has($key) | not))) + .env)
+        | to_entries[] | "export " + ((.key + "=" + .value) | @sh)
+      ' "$binaries/tests.json")"
       export CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml"
       if [ -n "$outer" ]; then
         export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$outer"

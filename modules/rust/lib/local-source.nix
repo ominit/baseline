@@ -3,11 +3,12 @@
   pkgs,
   root,
   workspaceManifest,
+  memberFiles,
 }: dir: let
   toToml = import ./to-toml.nix {inherit lib;};
   source = lib.fileset.toSource {
     inherit root;
-    fileset = root + "/${dir}";
+    fileset = memberFiles dir;
   };
 in
   if dir == "."
