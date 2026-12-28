@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::log::Command;
@@ -96,6 +96,20 @@ pub enum Sequence {
 }
 
 impl Arg {
+    fn dylib_stem(&self, paths: &Paths) -> Option<&str> {
+        let Self::Option(name, value) = self else {
+            return None;
+        };
+        if name != "--extern" {
+            return None;
+        }
+        let stem = value
+            .strip_suffix(".so")
+            .or_else(|| value.strip_suffix(".dylib"))?;
+        let (_, path) = value.split_once('=')?;
+        paths.files.contains_key(path).then_some(stem)
+    }
+
     fn sequence(&self) -> Option<Sequence> {
         let (name, value) = match self {
             Self::Flag(name) if name == "-O" => return Some(Sequence::Codegen("opt-level".into())),
@@ -214,6 +228,30 @@ impl Rustc {
             .collect()
     }
 
+    fn args_without_sidecars(&self, paths: &Paths) -> impl Iterator<Item = &Arg> {
+        let dylibs: HashSet<_> = self
+            .args
+            .iter()
+            .filter_map(|arg| arg.dylib_stem(paths))
+            .collect();
+        self.args.iter().filter(move |arg| match arg {
+            Arg::Option(name, value) if name == "--extern" => !value
+                .strip_suffix(".rmeta")
+                .is_some_and(|stem| dylibs.contains(stem)),
+            _ => true,
+        })
+    }
+
+    fn features(&self) -> BTreeSet<&str> {
+        self.args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Option(name, value) if name == "--cfg" => value.strip_prefix("feature="),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every file this command can write, whatever its crate type.
     fn outputs(&self) -> Vec<String> {
         let (Some(dir), Some(name)) = (self.option("--out-dir"), self.option("--crate-name"))
@@ -256,6 +294,7 @@ fn program(command: &Command) -> Option<&str> {
 
 struct Paths {
     files: HashMap<String, String>,
+    variants: HashMap<String, String>,
     dirs: Vec<(String, String)>,
 }
 
@@ -269,6 +308,26 @@ impl Paths {
             value = value.replace(dir.as_str(), name);
         }
         value
+    }
+
+    fn record_variants(&mut self, key: &str, producers: Vec<&Rustc>) {
+        if producers.len() < 2 {
+            return;
+        }
+        let mut variants: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for rustc in producers {
+            variants.entry(rustc.features()).or_default().push(rustc);
+        }
+        if variants.len() < 2 {
+            return;
+        }
+        for (features, producers) in variants {
+            let features = features.into_iter().collect::<Vec<_>>().join(",");
+            for output in producers.into_iter().flat_map(Rustc::outputs) {
+                self.variants
+                    .insert(output, format!("<{key} features=[{features}]>"));
+            }
+        }
     }
 }
 
@@ -306,11 +365,13 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
     dirs.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.len()));
     let mut paths = Paths {
         files: HashMap::new(),
+        variants: HashMap::new(),
         dirs,
     };
 
     let mut keys = Vec::new();
     let mut compiled = HashMap::new();
+    let mut producers: HashMap<_, Vec<_>> = HashMap::new();
     for (package, rustc) in packages.iter().zip(&rustc) {
         if let Some(rustc) = rustc {
             let input = rustc
@@ -324,10 +385,15 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
                 paths.files.insert(output.clone(), format!("<{key}>"));
                 compiled.insert(output, input.clone());
             }
+            producers.entry(key.clone()).or_default().push(rustc);
             keys.push(Some(key));
         } else {
             keys.push(None);
         }
+    }
+
+    for (key, group) in producers {
+        paths.record_variants(&key, group);
     }
 
     let mut units = Vec::new();
@@ -350,7 +416,7 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
         let mut args = BTreeSet::new();
         let mut ordered: BTreeMap<Sequence, Vec<String>> = BTreeMap::new();
         let key = if let Some(rustc) = rustc {
-            for arg in &rustc.args {
+            for arg in rustc.args_without_sidecars(&paths) {
                 let Some(value) = normalize_arg(arg, &paths) else {
                     continue;
                 };
@@ -410,7 +476,19 @@ fn normalize_arg(arg: &Arg, paths: &Paths) -> Option<String> {
             (!kinds.is_empty()).then(|| format!("--emit {}", kinds.join(",")))
         }
         Arg::Option(name, value) if name == "--extern" => Some(match value.split_once('=') {
-            Some((crate_name, path)) => format!("--extern {crate_name}={}", paths.normalize(path)),
+            Some((crate_name, path)) => {
+                let suffix = if arg.dylib_stem(paths).is_some() {
+                    ".dylib"
+                } else {
+                    ""
+                };
+                let producer = paths
+                    .variants
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| paths.normalize(path));
+                format!("--extern {crate_name}={producer}{suffix}")
+            }
             None => format!("--extern {value}"),
         }),
         Arg::Option(name, value) => Some(format!("{name} {}", paths.normalize(value))),

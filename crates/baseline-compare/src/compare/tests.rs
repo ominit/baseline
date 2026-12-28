@@ -115,3 +115,52 @@ fn independent_flags_may_move_between_sequences() {
     );
     assert_eq!(compare(&cargo, &baseline).matching, 1);
 }
+
+#[test]
+fn externs_distinguish_static_and_dynamic_artifacts() {
+    let build = |dir: &str, hash: &str, extensions: &[&str]| {
+        let externs = extensions
+            .iter()
+            .map(|ext| format!(" --extern dep={dir}/libdep-{hash}.{ext}"))
+            .collect::<String>();
+        commands(&[
+            &format!(
+                "rustc --crate-name dep src/lib.rs --crate-type rlib --crate-type dylib -C extra-filename=-{hash} --out-dir {dir}"
+            ),
+            &format!("rustc src/main.rs -Cprefer-dynamic{externs}"),
+        ])
+    };
+    let both = build("/a", "11", &["rlib", "so"]);
+    let dynamic = build("/b", "22", &["dylib"]);
+    let archive = build("/b", "22", &["rlib"]);
+    for (a, b) in [(&both, &archive), (&both, &dynamic), (&archive, &dynamic)] {
+        let report = compare(a, b);
+        assert_eq!((report.matching, report.differences), (1, 1));
+        assert!(report.text.contains("--extern dep="));
+    }
+    assert_eq!(both, build("/b", "22", &["rmeta", "so", "rlib"]));
+    assert_eq!(dynamic, build("/a", "11", &["so", "rmeta"]));
+    assert_eq!(archive, build("/a", "11", &["rmeta"]));
+}
+
+#[test]
+fn externs_distinguish_feature_variants_of_one_library() {
+    let plain =
+        "rustc --crate-name dep src/lib.rs --crate-type lib -C extra-filename=-1 --out-dir /t";
+    let special = "rustc --crate-name dep src/lib.rs --crate-type lib --cfg 'feature=\"special\"' -C extra-filename=-2 --out-dir /t";
+    let script = "rustc build.rs --extern dep=/t/libdep-2.rlib";
+    let app = "rustc src/main.rs --extern dep=/t/libdep-1.rlib";
+    let cargo = commands(&[plain, special, script, app]);
+    let reordered = commands(&[special, plain, script, app]);
+    assert_eq!(compare(&cargo, &reordered).matching, 4);
+    let wrong = commands(&[
+        plain,
+        special,
+        script,
+        "rustc src/main.rs --extern dep=/t/libdep-2.rlib",
+    ]);
+    let report = compare(&cargo, &wrong);
+    assert_eq!((report.matching, report.differences), (3, 1));
+    assert!(report.text.contains("--extern dep="));
+    assert!(report.text.contains("special"));
+}
