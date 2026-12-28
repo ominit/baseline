@@ -9,6 +9,10 @@ const library = path self ../crates/baseline-perf/src
 
 const work = path self test-perf/speed.rs
 
+const timer_source = path self ../modules/rust/lib/time-test.c
+
+const child_source = path self test-perf/child.c
+
 def commit [message: string] {
     git add --all
     git -c user.name=test -c user.email=test@example.com commit --quiet --message $message
@@ -82,6 +86,22 @@ def verdicts [] {
         assert ($output =~ 'CPU time.*more') $output
         assert ($output =~ 'instructions.*more') $output
         assert ($output =~ $"memory.*($case.verdict)") $output
+    }
+}
+
+def child-cpu-time [] {
+    let dir = mktemp -d
+    try {
+        let timer = $dir | path join time-test
+        cc -O2 -Wall -Werror $timer_source -o $timer
+        let child = $dir | path join child
+        cc -O2 -Wall -Werror $child_source -o $child
+        let times = [reaped unreaped] | each {|name|
+            ^$timer duration_time,task-clock-ns $child $name | parse -r '(?<ns>\d+) task-clock-ns' | get 0.ns | into int
+        }
+        assert ($times | all { $in > 45_000_000 }) $"CPU time for reaped and unreaped children: ($times)"
+    } finally {
+        rm -rf $dir
     }
 }
 
@@ -195,6 +215,7 @@ def test [compare: path, --dynamic] {
 # .#perf` says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
     verdicts
+    child-cpu-time
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen --package baseline-compare

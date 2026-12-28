@@ -22,6 +22,29 @@ static int64_t now(void) {
     return ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
 }
 
+static int counter(pid_t child, uint32_t type, uint64_t config) {
+    struct perf_event_attr event = {
+        .size = sizeof(event),
+        .type = type,
+        .config = config,
+        .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING,
+        .disabled = 1,
+        .enable_on_exec = 1,
+        .inherit = 1,
+        .exclude_kernel = 1,
+        .exclude_hv = 1,
+    };
+    return syscall(SYS_perf_event_open, &event, child, -1, -1, 0);
+}
+
+static void print_count(int fd, const char *name) {
+    struct {
+        uint64_t value, enabled, running;
+    } count;
+    if (read(fd, &count, sizeof(count)) == sizeof(count) && count.enabled == count.running)
+        printf("%" PRIu64 " %s\n", count.value, name);
+}
+
 int main(int argc, char **argv) {
     if (argc != 4)
         return 2;
@@ -44,21 +67,12 @@ int main(int argc, char **argv) {
     }
 
     close(gate[0]);
-    int fd = -1;
-    if (strstr(argv[1], "instructions")) {
-        struct perf_event_attr event = {
-            .size = sizeof(event),
-            .type = PERF_TYPE_HARDWARE,
-            .config = PERF_COUNT_HW_INSTRUCTIONS,
-            .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING,
-            .disabled = 1,
-            .enable_on_exec = 1,
-            .inherit = 1,
-            .exclude_kernel = 1,
-            .exclude_hv = 1,
-        };
-        fd = syscall(SYS_perf_event_open, &event, child, -1, -1, 0);
-    }
+    int clock = counter(child, PERF_TYPE_SOFTWARE, PERF_COUNT_SW_TASK_CLOCK);
+    if (clock == -1)
+        fail("count CPU time");
+    int instructions = -1;
+    if (strstr(argv[1], "instructions"))
+        instructions = counter(child, PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS);
 
     int status;
     struct rusage usage;
@@ -72,16 +86,9 @@ int main(int argc, char **argv) {
     int64_t elapsed = now() - start;
     if (!WIFEXITED(status) || WEXITSTATUS(status))
         return 1;
-    int64_t cpu = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * INT64_C(1000000)
-        + usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
-    printf("%" PRId64 " duration_time\n%" PRId64 " task-clock-ns\n%ld KiB\n",
-           elapsed, cpu * 1000, usage.ru_maxrss);
-    if (fd != -1) {
-        struct {
-            uint64_t instructions, enabled, running;
-        } count;
-        if (read(fd, &count, sizeof(count)) == sizeof(count) && count.enabled == count.running)
-            printf("%" PRIu64 " instructions\n", count.instructions);
-    }
+    printf("%" PRId64 " duration_time\n%ld KiB\n", elapsed, usage.ru_maxrss);
+    print_count(clock, "task-clock-ns");
+    if (instructions != -1)
+        print_count(instructions, "instructions");
     return 0;
 }
