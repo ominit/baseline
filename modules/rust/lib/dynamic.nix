@@ -4,6 +4,7 @@
   nixpkgs,
   localPaths,
   doctestScripts,
+  hasDoctests,
   root,
   locked,
   memberPaths,
@@ -72,25 +73,26 @@
       path=$(${instantiate} --raw)
       cp "$path" "$out"
     '';
-  graphs =
-    lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf") (profile: let
-      inputs = environment // {inherit profile;};
-      generate = name: extra:
-        pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
-          export HOME=$TMPDIR
-          ${instantiate} --strict --json > "$out"
-        '';
-      dependencies = generate "dependencies" {};
-      pathsDrv = generateDrv "baseline-${profile}-doctest-paths" inputs dependencies (scriptSources doctestScripts) {collectPaths = true;};
-      graph = generate "graph" ({
-          inherit dependencies;
-          localSources = planningInput sources;
-        }
-        // lib.optionalAttrs (profile == "test" && doctestScripts != []) {
-          doctestPaths = builtins.outputOf pathsDrv.outPath "out";
-        });
-    in {inherit inputs dependencies graph;});
-  dynamic = profile: name: drv: let
+  makeGraph = profile: withPaths: let
+    inputs = environment // {inherit profile;};
+    generate = name: extra:
+      pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
+        export HOME=$TMPDIR
+        ${instantiate} --strict --json > "$out"
+      '';
+    dependencies = generate "dependencies" {};
+    pathsDrv = generateDrv "baseline-${profile}-doctest-paths" inputs dependencies (scriptSources doctestScripts) {collectPaths = true;};
+    graph = generate "graph" ({
+        inherit dependencies;
+        localSources = planningInput sources;
+      }
+      // lib.optionalAttrs (withPaths && doctestScripts != []) {
+        doctestPaths = builtins.outputOf pathsDrv.outPath "out";
+      });
+  in {inherit inputs dependencies graph;};
+  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf") (profile: makeGraph profile (profile == "test"));
+  plainTests = makeGraph "test" false;
+  dynamic = group: name: drv: let
     output =
       if builtins ? outputOf
       then builtins.outputOf drv.outPath "out"
@@ -99,19 +101,19 @@
     pkgs.runCommand name {
       passthru = {
         inherit plan;
-        inherit (graphs.${profile}) graph dependencies;
+        inherit (group) graph dependencies;
       };
     } ''
       ln -s ${output} "$out"
     '';
-  select = profile: name: path:
-    dynamic profile name (drvFile name {} ''
-      cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${graphs.${profile}.graph})" "$out"
+  select = group: name: path:
+    dynamic group name (drvFile name {} ''
+      cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${group.graph})" "$out"
     '');
   package = member: version: let
     name = "${member}-${version}";
   in
-    dynamic "release" name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
+    dynamic graphs.release name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
   member = path: let
     pkg = (lib.importTOML (root + "/${path}/Cargo.toml")).package;
     inherit (pkg) name;
@@ -124,12 +126,14 @@
       build = (package name version) // {inherit version;};
       testBinaries = select (
         if builtins.elem name unitInputs.perf
-        then "perf"
-        else "test"
+        then graphs.perf
+        else if hasDoctests path
+        then graphs.test
+        else plainTests
       ) "${name}-tests-${version}" ["tests" name];
     };
 in
-  lib.mapAttrs (profile: _: {log = select profile "baseline-${profile}.log" ["logs" profile];}) graphs
+  lib.mapAttrs (profile: group: {log = select group "baseline-${profile}.log" ["logs" profile];}) graphs
   // {
     members = lib.listToAttrs (map member memberPaths);
   }

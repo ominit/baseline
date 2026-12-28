@@ -135,7 +135,9 @@
   hasDoctests = path: let
     cargo = packages.${path};
   in
-    cargo.lib.doctest or true && (cargo ? lib || (cargo.package.autolib or true && builtins.pathExists (root + "/${path}/src/lib.rs")));
+    cargo.lib.doctest or true
+    && lib.any (kind: builtins.elem kind ["lib" "rlib" "proc-macro"]) (cargo.lib.crate-type or cargo.lib.crate_type or ["lib"])
+    && (cargo ? lib || (cargo.package.autolib or true && builtins.pathExists (root + "/${path}/src/lib.rs")));
 
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
@@ -189,7 +191,7 @@
     ++ map (path: root + "/${path}/Cargo.toml") localPaths
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
-  inherit libName memberFiles;
+  inherit libName memberFiles hasDoctests;
   doctestScripts =
     lib.optionals (lib.count hasDoctests memberPaths > 1)
     (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));

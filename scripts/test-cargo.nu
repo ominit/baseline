@@ -114,6 +114,31 @@ def doctest-paths [plan: closure, before: record] {
     assert ($log | str contains $"-L 'native=($local)'") $log
 }
 
+def isolated-tests [tmp: path] {
+    mv .cargo/config .cargo/config.toml
+    let members = [app plugin opt-out]
+    open Cargo.toml | update workspace.members { append $members } | save -f Cargo.toml
+    for name in $members {
+        mkdir $"($name)/src"
+        {package: {name: $name, version: "0.1.0", edition: "2024"}, lints: {workspace: true}} | save $"($name)/Cargo.toml"
+        let src = if $name == "app" { "main.rs" } else { "lib.rs" }
+        '#[test]
+fn own_manifest() {
+    assert_eq!(std::fs::read_to_string("Cargo.toml").unwrap(), include_str!("../Cargo.toml"));
+}
+' | save ($name | path join src $src)
+    }
+    'fn main() {}' | save -a app/src/main.rs
+    "\n[lib]\ncrate-type = [\"cdylib\"]\n" | save -a plugin/Cargo.toml
+    "\n[lib]\ndoctest = false\n" | save -a opt-out/Cargo.toml
+    'fn main() { panic!("unrelated build script"); }' | save -f crates/crate-0001/build.rs
+    project relock
+    let packages = $members | each { $"--package=($in)" }
+    RUSTC_BOOTSTRAP=1 cargo test --offline --target-dir ($tmp | path join target) ...$packages
+    let checks = $members | each { $".#checks.x86_64-linux.test-($in)" }
+    nix build --no-link ...$checks
+}
+
 def main [--dynamic] {
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root
@@ -140,7 +165,10 @@ def main [--dynamic] {
             let after = $changed.release
             assert (($before | get "crate-0001 lib") != ($after | get "crate-0001 lib"))
             assert (($before | get "crate-0000 lib") == ($after | get "crate-0000 lib"))
-            if $dynamic { doctest-paths $plan $changed }
+            if $dynamic {
+                doctest-paths $plan $changed
+                isolated-tests $tmp
+            }
         }
     } finally {
         rm -rf $tmp
