@@ -27,6 +27,7 @@ impl Cfg {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Expr {
+    Bool(bool),
     Cfg(Cfg),
     All(Vec<Expr>),
     Any(Vec<Expr>),
@@ -102,6 +103,8 @@ impl Parser<'_> {
     fn expr(&mut self) -> io::Result<Expr> {
         let ident = self.ident()?;
         Ok(match ident.as_str() {
+            "true" => Expr::Bool(true),
+            "false" => Expr::Bool(false),
             "all" => Expr::All(self.list()?),
             "any" => Expr::Any(self.list()?),
             "not" => {
@@ -120,6 +123,7 @@ impl Parser<'_> {
 impl Expr {
     fn matches(&self, cfgs: &[Cfg]) -> bool {
         match self {
+            Expr::Bool(value) => *value,
             Expr::Cfg(cfg) => cfgs.contains(cfg),
             Expr::All(exprs) => exprs.iter().all(|expr| expr.matches(cfgs)),
             Expr::Any(exprs) => exprs.iter().any(|expr| expr.matches(cfgs)),

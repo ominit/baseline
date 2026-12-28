@@ -15,6 +15,9 @@ fn linux() -> Vec<Cfg> {
 #[test]
 fn expressions_are_evaluated_against_the_target() {
     let cfgs = linux();
+    assert!(matches("cfg(true)", &cfgs).expect("parsed"));
+    assert!(!matches("cfg(false)", &cfgs).expect("parsed"));
+    assert!(matches("cfg(all(not(false), true))", &cfgs).expect("parsed"));
     assert!(matches("cfg(unix)", &cfgs).expect("parsed"));
     assert!(!matches("cfg(windows)", &cfgs).expect("parsed"));
     assert!(matches("cfg(target_os = \"linux\")", &cfgs).expect("parsed"));
