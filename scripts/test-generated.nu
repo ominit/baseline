@@ -40,10 +40,12 @@ def main [
         if $checks.exit_code != 0 {
             error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
         }
-        let build = build ($checks.stdout | from json | each {|check| $"($flake).($check)" }) --logs
+        let names = $checks.stdout | from json
+        let build = build ($names | append release-outputs | each {|check| $"($flake).($check)" }) --logs
         let failed = $build.failed.drv | str replace --regex `^test-(.*)$` `$1` | uniq | sort
         let tests = $build.log | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
-        let units = units compare $"path:($dir)" $compare
+        let members = $names | str replace --regex "^test-" ""
+        let units = units compare $"path:($dir)" $compare --members $members
         if not $units.ok {
             $units.report | save --force ($dir | path join units.txt)
         }

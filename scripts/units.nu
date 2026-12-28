@@ -44,18 +44,42 @@ export def generated [dir: path]: nothing -> record {
 
 # Builds a project's workspace with cargo and with baseline's builder under a
 # baseline flake, then compares the commands the two run with baseline-compare.
-export def compare [project: string, compare: path]: nothing -> record<ok: bool, report: string> {
+export def compare [project: string, compare: path, --members: list<string>]: nothing -> record<ok: bool, report: string> {
     let profiles = nix eval --json --impure --file $file --argstr project $project profiles | from json
-    let build = nix build --no-link --json --impure --file $file --argstr project $project cargo ...$profiles | complete
+    let bundles = $members | default [] | each { $"bundles.($in)" }
+    let build = nix build --no-link --json --impure --file $file --argstr project $project cargo ...$profiles ...$bundles | complete
     if $build.exit_code != 0 {
         return {ok: false report: $build.stderr}
     }
-    let logs = $build.stdout | from json | each { $in.outputs.out }
-    let results = $profiles | zip ($logs | skip 1) | each {|log|
-        ^$compare ($logs.0 | path join $"($log.0).log") $log.1 | complete
+    let outputs = $build.stdout | from json | each { $in.outputs.out }
+    let results = $profiles | zip ($outputs | skip 1) | each {|log|
+        ^$compare ($outputs.0 | path join $"($log.0).log") $log.1 | complete
+    }
+    let tests = if $members == null {
+        {ok: true report: ""}
+    } else {
+        test-binaries ($outputs.0 | path join test.log) ($members | zip ($outputs | skip (1 + ($profiles | length))))
     }
     {
-        ok: ($results | all { $in.exit_code == 0 })
-        report: ($results | each { $in.stdout + $in.stderr } | str join)
+        ok: ($tests.ok and ($results | all { $in.exit_code == 0 }))
+        report: (($results | each { $in.stdout + $in.stderr } | str join) + $tests.report)
+    }
+}
+
+def test-binaries [log: path, bundles: list]: nothing -> record<ok: bool, report: string> {
+    let expected = open --raw $log
+    | parse --regex '(?m)^ *Executable .*/(?<package>[^/]+)/[0-9a-f]+/out/(?<name>[^/]+)-[0-9a-f]+`$'
+    | each { $"($in.package) ($in.name)" }
+    | sort
+    let actual = $bundles | each {|pair|
+        let tests = try { open ($pair.1 | path join tests.json) | columns } catch { [] }
+        $tests | each { $"($pair.0) ($in | str replace --regex '-[^-]+$' '')" }
+    } | flatten | sort
+
+    let missing = $expected | where $it not-in $actual | each { $"missing ($in)\n" }
+    let unexpected = $actual | where $it not-in $expected | each { $"unexpected ($in)\n" }
+    {
+        ok: (($expected | is-not-empty) and $expected == $actual)
+        report: $"($missing | append $unexpected | str join)($actual | length) test binaries, cargo builds ($expected | length)\n"
     }
 }

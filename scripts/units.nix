@@ -42,6 +42,7 @@
 in
   unitLogs
   // rec {
+    bundles = config.baseline.testBinaries;
     profiles = builtins.attrNames (removeAttrs unitLogs ["cargo"]);
     usesLock = !(outputs.debug.baseline.rust.dynamicDerivations.enable or false);
     rebuilds = {
