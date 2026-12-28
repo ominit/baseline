@@ -163,8 +163,6 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 1 and ($result.stderr | str contains "isn't a performance test crate")) $result.stderr
     let result = perf --against HEAD
     assert ($result.exit_code == 0 and ($result.stdout | str contains 'unchanged')) $result.stderr
-    let result = perf --against HEAD absent
-    assert ($result.exit_code == 2 and ($result.stderr | str contains "No performance test has 'absent'")) $result.stderr
 
     write-tests --new
     let result = perf --against HEAD
@@ -227,6 +225,13 @@ def main [--dynamic] {
         do {
             cd $dir
             test ($bin | path join baseline-compare) --dynamic=$dynamic
+        }
+        let renamed = $tmp | path join "workspace %20"
+        mv $dir $renamed
+        do {
+            cd $renamed
+            let result = perf --against HEAD absent
+            assert ($result.exit_code == 2 and ($result.stderr | str contains "No performance test has 'absent'")) $result.stderr
         }
     } finally {
         rm -rf $tmp

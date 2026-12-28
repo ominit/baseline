@@ -45,7 +45,7 @@ def main [
         print -e "Run this in the project's git repository."
         exit 2
     }
-    let root = $root.stdout | str trim
+    let root = $root.stdout | str replace -r '\n$' ''
     let revision = ^$git -C $root rev-parse --verify --quiet --end-of-options $"($against)^{commit}" | complete
     if $revision.exit_code != 0 {
         print -e $"Git has no revision '($against)'."
@@ -64,7 +64,7 @@ def main [
 def compare [tmp: path, root: path, revision: string, against: string, filter: oneof<string, nothing>]: nothing -> int {
     let names = $crates | columns
     let checks = $names | each { $"\"($in)\"" } | str join " "
-    let old = nix eval --json $"git+file://($root)?rev=($revision)#checks.($system)" --apply $"checks: builtins.listToAttrs \(map \(name: {inherit name; value = checks.\"test-${name}\".perf.drvPath or null;}) [($checks)])" | from json
+    let old = nix eval --json $"git+file://($root | url encode)?rev=($revision)#checks.($system)" --apply $"checks: builtins.listToAttrs \(map \(name: {inherit name; value = checks.\"test-${name}\".perf.drvPath or null;}) [($checks)])" | from json
     let missing = $names | where {|name| ($old | get $name) == null }
     for name in $missing {
         print -e $"($name) isn't a performance test crate in ($against), so it can't be compared."
