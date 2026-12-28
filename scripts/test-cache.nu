@@ -90,6 +90,25 @@ def registry [] {
     cache check 'member dependency features' $root $local crate-0009 --checks $dependencies
 }
 
+def matching-source-versions [] {
+    mkdir itoa/src
+    open Cargo.toml | update workspace.members { append itoa } | save -f Cargo.toml
+    '[package]
+name = "itoa"
+version = "1.0.19"
+edition.workspace = true
+
+[dependencies]
+upstream = { package = "itoa", version = "=1.0.19" }
+
+[lints]
+workspace = true
+' | save itoa/Cargo.toml
+    'pub use upstream::Buffer;' | save itoa/src/lib.rs
+    project relock
+    nix build --no-link .#itoa
+}
+
 def dynamic-package [] {
     nix build --option allow-import-from-derivation false --no-link --print-out-paths .#crate-0009
 }
@@ -364,6 +383,7 @@ helper = { path = "../../helper" }
     assert ($before.paths.test != $after.paths.test and $before.paths.release == $after.paths.release) "expected a test-only change"
     cache check 'test-only dependency' $before $after helper --checks [clippy clippy-dependencies doc doc-dependencies treefmt]
     registry
+    matching-source-versions
     if $dynamic { dynamic-registry $tmp }
 }
 

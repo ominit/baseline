@@ -18,7 +18,7 @@
   doctestPaths ? null,
   cached ? {},
 }: let
-  byVersion = lib.groupBy (package: "${package.name}@${package.version}") locked;
+  byVersion = lib.groupBy (package: "${package.name}@${package.version}") (builtins.filter (package: package ? source) locked);
   template = import unitTemplate {inherit shell builder config;};
   defaultTemplate = template templates.default;
   crateTemplates = lib.mapAttrs (_: template) templates.crates;
@@ -47,7 +47,7 @@
       then key
       else builtins.elemAt prefixed 1
     );
-    found = builtins.filter (package: sourceId == null || package.source or null == sourceId) (
+    found = builtins.filter (package: sourceId == null || package.source == sourceId) (
       byVersion."${builtins.elemAt nameVersion 0}@${builtins.elemAt nameVersion 1}" or []
     );
     package =
