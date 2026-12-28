@@ -6,7 +6,7 @@ use units.nu
 
 def fixture [] {
     open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
-            baseline.rust.tests.crate-0001.env = { CHOICE = "runner"; EMPTY = ""; FORCED = "runner"; };' | str replace 'cargo test --workspace' 'CHOICE=runner EMPTY= FORCED=runner cargo test --workspace' | save -f flake.nix
+            baseline.rust.tests.crate-0001.env = { CHOICE = "runner"; EMPTY = ""; FORCED = "runner"; RUST_BACKTRACE = "full"; };' | str replace 'cargo test --workspace' 'CHOICE=runner EMPTY= FORCED=runner RUST_BACKTRACE=full cargo test --workspace' | save -f flake.nix
     open --raw Cargo.toml | str replace '[workspace.package]' '[workspace.package]
 readme = "README.md"
 license-file = "terms.txt"' | save -f Cargo.toml
@@ -28,6 +28,7 @@ fn cargo_environment() {
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_crate-0001-b1"));
     assert!(exe.ends_with("crate-0001-b1"));
     assert!(std::process::Command::new(exe).output().unwrap().status.success());
+    assert_eq!(std::env::var("RUST_BACKTRACE").unwrap(), "full");
     assert_eq!(std::env::var("CHOICE").unwrap(), "runner");
     assert_eq!(std::env::var("EMPTY").unwrap(), "");
     assert_eq!(std::env::var("FALLBACK").unwrap(), "a $literal value");

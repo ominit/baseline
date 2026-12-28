@@ -9,7 +9,7 @@
   prepare = ''
     set -euo pipefail
     binaries=$1
-    export RUST_BACKTRACE=1
+    export RUST_BACKTRACE="''${RUST_BACKTRACE-1}"
 
     work=$(mktemp -d)
     member=$(readlink -f "$binaries/src")
