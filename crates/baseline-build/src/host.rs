@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -5,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::process::Stdio;
 
+use semver::Version;
 use serde_json::{Value, json};
 
 use crate::cfg::Cfg;
@@ -18,6 +22,7 @@ use crate::unit::Unit;
 pub struct Host {
     pub triple: String,
     pub nightly: bool,
+    pub library_tests_allow_unused_pub: bool,
     pub cfgs: Vec<Cfg>,
     pub rustflags: Vec<String>,
     /// The directory of the standard library that dynamically linked executables load.
@@ -47,14 +52,21 @@ fn config_env(config: &Config) -> BTreeMap<String, String> {
     config.env(|name| env::var_os(name).is_some())
 }
 
+fn library_tests_allow_unused_pub(release: &Version) -> bool {
+    *release >= Version::new(1, 101, 0)
+}
+
 /// Asks rustc about the platform once, for every unit that's built in the same environment.
 pub fn describe(config: &Config) -> io::Result<Value> {
     let env = config_env(config);
     let version = rustc(&["-vV"], &env)?;
-    let nightly = version.lines().any(|line| {
-        line.strip_prefix("release: ")
-            .is_some_and(|release| release.ends_with("-nightly") || release.ends_with("-dev"))
-    });
+    let release = version
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .ok_or_else(|| invalid("rustc -vV printed no release".to_owned()))?;
+    let release = Version::parse(release)
+        .map_err(|error| invalid(format!("rustc has release {release}: {error}")))?;
+    let nightly = matches!(release.pre.as_str(), "nightly" | "dev");
     let triple = version
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
@@ -70,6 +82,7 @@ pub fn describe(config: &Config) -> io::Result<Value> {
     Ok(json!({
         "triple": triple,
         "nightly": nightly,
+        "libraryTestsAllowUnusedPub": library_tests_allow_unused_pub(&release),
         "cfgs": cfgs,
         "rustflags": rustflags,
         "targetLibdir": target_libdir.trim_end(),
@@ -91,6 +104,7 @@ impl Host {
         Ok(Host {
             triple: string("triple")?,
             nightly: host["nightly"] == true,
+            library_tests_allow_unused_pub: host["libraryTestsAllowUnusedPub"] == true,
             cfgs: parse_cfgs(&string("cfgs")?)?,
             rustflags: serde_json::from_value(host["rustflags"].clone())
                 .map_err(|parse| error(parse.to_string()))?,

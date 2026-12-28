@@ -115,6 +115,10 @@ fn applies_to(link_target: &LinkArgTarget, target: &Target, test: bool) -> bool 
     }
 }
 
+fn allows_unused_pub(target: &Target, test: bool) -> bool {
+    test && target.kind == Kind::Lib
+}
+
 /// The files rustc writes for a unit, by crate type.
 fn files(target: &Target, test: bool, out: &Path, hash: &str) -> Vec<(String, PathBuf)> {
     let name = target.crate_name();
@@ -480,6 +484,9 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         rustc.args(["--cap-lints", "warn"]);
     }
     rustc.args(host.rustflags.iter().cloned());
+    if host.library_tests_allow_unused_pub && allows_unused_pub(&target, test) {
+        rustc.arg("-Adead_code_pub_in_binary");
+    }
     if unit.primary {
         rustc.env("CARGO_PRIMARY_PACKAGE", "1");
     }

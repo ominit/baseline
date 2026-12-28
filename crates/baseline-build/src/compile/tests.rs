@@ -3,8 +3,8 @@ use std::path::Path;
 use serde_json::json;
 
 use super::{
-    applies_to, assertion_args, codegen_args, doctest_paths, files, library_paths, search_paths,
-    strip_args,
+    allows_unused_pub, applies_to, assertion_args, codegen_args, doctest_paths, files,
+    library_paths, search_paths, strip_args,
 };
 use crate::info::Dep;
 use crate::output::LinkArgTarget;
@@ -94,6 +94,20 @@ fn link_arguments_reach_the_targets_they_name() {
     assert!(!applies_to(&LinkArgTarget::Cdylib, &lib, true));
     assert!(!applies_to(&LinkArgTarget::Bin, &lib, false));
     assert!(applies_to(&LinkArgTarget::All, &lib, true));
+}
+
+#[test]
+fn only_library_tests_allow_unused_public_items() {
+    let lib = target(Kind::Lib, "lib", &["lib"]);
+    assert!(allows_unused_pub(&lib, true));
+    assert!(allows_unused_pub(
+        &target(Kind::Lib, "macros", &["proc-macro"]),
+        true
+    ));
+    assert!(!allows_unused_pub(&lib, false));
+    for kind in [Kind::Bin, Kind::Test, Kind::Bench, Kind::Example] {
+        assert!(!allows_unused_pub(&target(kind, "tool", &["bin"]), true));
+    }
 }
 
 #[test]
