@@ -36,9 +36,13 @@
 in {
   runTests = pkgs.writeShellScript "baseline-run-tests" ''
     ${prepare}
-    for file in $(${jq} -r 'keys[]' "$binaries/tests.json"); do
-      load_env "$file"
-      "''${test_env[@]}" "$binaries/tests/$file"
+    shopt -s nullglob
+    tests=("$binaries"/tests/*)
+    ${jq} -e --args 'keys == ($ARGS.positional | sort) or error("tests.json does not match the test binaries")' \
+      -- "''${tests[@]##*/}" < "$binaries/tests.json" > /dev/null
+    for test in "''${tests[@]}"; do
+      load_env "''${test##*/}"
+      "''${test_env[@]}" "$test"
     done
   '';
 
