@@ -285,13 +285,16 @@
         ' {} +
       '';
 
-    testBinaries =
-      bundle "${name}-tests-${versionOf package}" {
-        units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
-        doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
-        reports = test.reports package testRoots;
-        passAsFile = ["units" "doctests" "reports"];
-      } ''
+    testBinaries = let
+      buildOnly = builtins.filter (key: !lib.hasSuffix " test" key && !lib.hasSuffix " doctest" key) testRoots;
+    in
+      bundle "${name}-tests-${versionOf package}" ({
+          units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
+          doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
+          reports = test.reports package testRoots;
+          passAsFile = ["units" "doctests" "reports"] ++ lib.optional (buildOnly != []) "buildOnly";
+        }
+        // lib.optionalAttrs (buildOnly != []) {buildOnly = unitList test buildOnly;}) ''
         ${builder} --check-dependencies "$reportsPath"
         mkdir -p "$out/tests"
         ln -s ${sources.${package}.dir} "$out/src"
