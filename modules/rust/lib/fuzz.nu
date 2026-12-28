@@ -81,8 +81,17 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         if $result.exit_code == 0 { continue }
 
         let failure = $report.schedules | where { $in.violations | is-not-empty } | first
-        nix-store --add-root ($failure.dir | path join baseline-rewind) --realise $package | ignore
-        ^$rewind log $failure.id | print --raw --no-newline
+        let root = $failure.dir | path join baseline-rewind
+        try {
+            nix-store --add-root $root --realise $package out> /dev/null
+        } catch {
+            print -e $"warning: ($name): could not create GC root ($root). Replay before Nix garbage collection removes ($package)."
+        }
+        try {
+            ^$rewind log $failure.id | print --raw --no-newline
+        } catch {
+            print -e $"warning: ($name): could not read log for ($failure.id)"
+        }
         for violation in $failure.violations {
             let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
             print -e $"($name), schedule ($failure.schedule)($step): ($violation.property): ($violation.why)"
