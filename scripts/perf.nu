@@ -29,8 +29,13 @@ def matching [rows: table, column: string, values: list<string>, --invert]: noth
 
 def closure [flake: string, system: string, link: path] {
     let outputs = drv-paths $flake $system | get drv
-    let units = units rebuilds $flake $link | reject checks | values | each { values } | flatten
-    let drvs = $outputs | append $units | uniq
+    let graph = units rebuilds $flake $link --bundles
+    let units = $graph | reject checks bundles | values | each { values } | flatten
+    let bundles = if ($graph.bundles | is-empty) { {} } else {
+        let reachable = ^nix-store --query --requisites ...$outputs | lines
+        $graph.bundles | transpose wrapper drv | where wrapper in $reachable | transpose -rd
+    }
+    let drvs = $outputs | append $units | append ($bundles | values) | uniq
     ^nix derivation show --recursive ...$drvs | from json | get derivations | transpose drv info
     | where {|row|
         let outputs = $row.info.outputs | values
@@ -41,7 +46,7 @@ def closure [flake: string, system: string, link: path] {
         {
             drv: (store-path $row.drv)
             path: ($row.info.outputs | values | get -o path | compact | each { store-path $in } | get -o 0)
-            inputs: ($row.info.inputs.drvs | columns | each {|name| store-path $name })
+            inputs: ($row.info.inputs.drvs | columns | each {|name| store-path $name } | append ($bundles | get -o (store-path $row.drv) | default []))
         }
     }
 }
@@ -90,16 +95,7 @@ def project-built [drvs: table] {
     let outputs = warm $changed
     let deferred = $changed | where path == null | get drv
     let resolved = resolved-drvs ($outputs | where drvPath in $deferred)
-    let order = ^nix-store --query --requisites ...$outputs.drvPath | lines | wrap drv
-    $order | join $changed drv | select drv inputs | insert rebuild {|row| $resolved | get -o $row.drv | default $row.drv }
-}
-
-def critical-path [graph: table, times: record]: nothing -> duration {
-    let finish = $graph | reduce --fold {} {|node, finish|
-        let start = $node.inputs | each {|input| $finish | get --optional $input | default 0sec } | append 0sec | math max
-        $finish | insert $node.drv ($start + ($times | get $node.rebuild))
-    }
-    $finish | values | append 0sec | math max
+    $changed | where drv in $outputs.drvPath | select drv inputs | insert rebuild {|row| $resolved | get -o $row.drv | default $row.drv }
 }
 
 export def eval-stats [flake: string, system: string]: nothing -> record {
@@ -157,7 +153,7 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
                 let targets = $graph | get -o rebuild | default [] | uniq | each { $in + "^*" }
                 let result = build-stats measure $targets --rebuild
                 $sample | merge $result.stats | insert build ($result.times | values | append 0sec | math sum)
-                | insert "critical path" (critical-path $graph $result.times)
+                | insert "critical path" (build-stats critical-path $graph $result.times)
             } else {
                 $sample
             }

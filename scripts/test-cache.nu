@@ -113,6 +113,14 @@ def build-timing [release: record] {
     assert ($result.stats."cache only" == 1sec)
     assert ($result.stats."other wall" == 3sec)
     assert (($result.times | values | math sum) == 5sec)
+    let graph = [
+        [drv inputs rebuild];
+        [C [B D] resolved-C]
+        [A [cached] A]
+        [D [] D]
+        [B [A] B]
+    ]
+    assert ((build-stats critical-path $graph {A: 1sec B: 2sec resolved-C: 3sec D: 2sec}) == 6sec)
 }
 
 def dynamic-library [original: record] {

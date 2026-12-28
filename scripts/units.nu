@@ -8,17 +8,25 @@ export def checks [dir: path]: nothing -> record {
     nix eval --json --impure --file $file --argstr project $"path:($dir)" drvs.checks | from json
 }
 
-export def rebuilds [project: string, link: path]: nothing -> record {
-    let report = nix eval --option allow-import-from-derivation false --json --impure --file $file --argstr project $project rebuilds | from json
+export def rebuilds [project: string, link: path, --bundles]: nothing -> record {
+    let attr = if $bundles { "benchmark" } else { "rebuilds" }
+    let report = nix eval --option allow-import-from-derivation false --json --impure --file $file --argstr project $project $attr | from json
     let graphs = if $report.usesLock {
         $report.units
     } else {
         let drvs = $report.units | values | each { $in + "^out" }
         nix build --option allow-import-from-derivation false --json --out-link $link ...$drvs
-        | from json | each { open --raw $in.outputs.out | from json | reject --optional packages tests logs }
-        | reduce {|graph, all| $all | merge $graph }
+        | from json | each { open --raw $in.outputs.out | from json | reject logs }
+        | reduce {|graph, all| $all | merge deep $graph }
     }
-    $graphs | insert checks $report.checks
+    let units = $graphs | reject -o packages tests | insert checks $report.checks
+    if not $bundles { return $units }
+    let paths = [packages tests] | each {|kind|
+        $graphs | get -o $kind | default {} | transpose name drv | each {|row|
+            [($report.wrappers | get $kind | get $row.name) $row.drv]
+        } | into record
+    }
+    $units | insert bundles ($paths.0 | merge $paths.1)
 }
 
 export def generated [dir: path]: nothing -> record {

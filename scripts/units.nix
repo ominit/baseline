@@ -52,6 +52,14 @@ in
         then paths log.byKey
         else log.graph.drvPath) (removeAttrs unitLogs ["cargo"]);
     };
+    benchmark =
+      rebuilds
+      // {
+        wrappers = {
+          packages = paths config.baseline.crates;
+          tests = paths config.baseline.testBinaries;
+        };
+      };
     drvs = {
       release = paths unitLogs.release.byKey;
       test = paths unitLogs.test.byKey;

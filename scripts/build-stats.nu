@@ -21,6 +21,21 @@ def compilations [builds: list] {
     }
 }
 
+export def critical-path [graph: table, times: record]: nothing -> duration {
+    if ($graph | is-empty) { return 0sec }
+    let nodes = $graph | each {|node| [$node.drv $node] } | into record
+    let order = $graph | each {|node|
+        $node.inputs | append $node.drv | each {|input| $"($input) ($node.drv)" }
+    } | flatten | str join "\n" | ^tsort | lines
+    let finish = $order | reduce --fold {} {|drv, finish|
+        let node = $nodes | get -o $drv
+        if $node == null { return $finish }
+        let start = $node.inputs | each {|input| $finish | get -o $input } | append 0sec | math max
+        $finish | insert $drv ($start + ($times | get $node.rebuild))
+    }
+    $finish | values | math max
+}
+
 export def summarize [elapsed: duration, events: list] {
     let starts = $events | where action == start | where type in [100 101 105 108 109]
     let stops = $events | where action == stop
