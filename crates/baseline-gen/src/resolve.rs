@@ -18,7 +18,6 @@ pub type Unit = (Side, usize);
 
 pub struct Edge {
     pub kind: DepKind,
-    pub dep: usize,
     pub unit: Unit,
     pub requests: Vec<String>,
 }
@@ -72,7 +71,7 @@ fn expand(
     }
 
     let mut edges = Vec::new();
-    let mut add = |kind: DepKind, dep: usize, spec: &Dep| {
+    let mut add = |kind: DepKind, spec: &Dep| {
         let host = kind == DepKind::Build || members[spec.target].lib == Lib::ProcMacro;
         let mut requests: Vec<String> = spec.features.iter().map(|f| feature_name(*f)).collect();
         if spec.default_features {
@@ -80,31 +79,28 @@ fn expand(
         }
         edges.push(Edge {
             kind,
-            dep,
             unit: (if host { Side::Host } else { side }, spec.target),
             requests,
         });
     };
     for (dep, spec) in member.deps.iter().enumerate() {
         if spec.platform.active() && (spec.enabled_by.is_none() || enabled[dep]) {
-            add(DepKind::Normal, dep, spec);
+            add(DepKind::Normal, spec);
         }
     }
     if mode == Mode::Test {
-        for (dep, spec) in member.dev_deps.iter().enumerate() {
+        for spec in &member.dev_deps {
             if spec.platform.active() {
-                add(DepKind::Dev, dep, spec);
+                add(DepKind::Dev, spec);
             }
         }
     }
-    for (dep, spec) in member.build_deps.iter().enumerate() {
-        add(DepKind::Build, dep, spec);
+    for spec in &member.build_deps {
+        add(DepKind::Build, spec);
     }
     for (kind, dep, feature) in forwards {
-        if let Some(edge) = edges
-            .iter_mut()
-            .find(|edge| edge.kind == kind && edge.dep == dep)
-        {
+        let target = member.deps_of(kind)[dep].target;
+        for edge in edges.iter_mut().filter(|edge| edge.unit.1 == target) {
             edge.requests.push(feature_name(feature));
         }
     }
@@ -219,3 +215,6 @@ impl Resolved {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;
