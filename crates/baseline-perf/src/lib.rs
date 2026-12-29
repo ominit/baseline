@@ -1,8 +1,10 @@
 use std::env::var_os;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PROTOCOL: u32 = 1;
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn section<T>(work: impl FnOnce() -> T) -> T {
     let _section = start();
@@ -14,7 +16,16 @@ pub async fn section_async<F: Future>(work: F) -> F::Output {
     work.await
 }
 
+struct Active;
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
 struct Section {
+    _active: Active,
     control: File,
     ack: BufReader<File>,
 }
@@ -64,6 +75,11 @@ fn start() -> Option<Section> {
         );
     }
 
+    assert!(
+        !ACTIVE.swap(true, Ordering::Acquire),
+        "baseline-perf sections must not overlap"
+    );
+    let active = Active;
     let mut control = File::options()
         .write(true)
         .open(control.expect("missing BASELINE_PERF_CONTROL"))
@@ -72,5 +88,9 @@ fn start() -> Option<Section> {
         File::open(ack.expect("missing BASELINE_PERF_ACK")).expect("cannot open perf ack pipe"),
     );
     send(&mut control, &mut ack, b"enable\n").expect("cannot enable perf");
-    Some(Section { control, ack })
+    Some(Section {
+        _active: active,
+        control,
+        ack,
+    })
 }

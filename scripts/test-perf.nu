@@ -123,6 +123,11 @@ def sections [test: path] {
     let ack = $dir | path join ack
     try {
         "ack\n\u{0}ack\n" | save $ack
+        '' | save -f $control
+        let nested = with-env {BASELINE_PERF_PROTOCOL: 1 BASELINE_PERF_CONTROL: $control BASELINE_PERF_ACK: $ack} {
+            ^$test --include-ignored --exact nested | complete
+        }
+        assert ($nested.exit_code != 0 and ($nested.stdout | str contains "must not overlap")) $nested.stdout
         for name in [setup cancelled panicked] {
             '' | save -f $control
             let result = with-env {BASELINE_PERF_PROTOCOL: 1 BASELINE_PERF_CONTROL: $control BASELINE_PERF_ACK: $ack} {

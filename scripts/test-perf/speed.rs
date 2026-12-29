@@ -55,6 +55,12 @@ fn setup() {
 
 #[test]
 #[ignore]
+fn nested() {
+    section(|| section(|| spin(1)));
+}
+
+#[test]
+#[ignore]
 fn cancelled() {
     let mut measured = std::pin::pin!(section_async(std::future::pending::<()>()));
     let mut cx = Context::from_waker(Waker::noop());
