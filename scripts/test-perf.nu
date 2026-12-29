@@ -191,6 +191,8 @@ def test [compare: path, --dynamic] {
             checks.test-unrelated = throw "unrelated test unavailable";' | save -f flake.nix
     project relock
     commit 'Enable performance tests for both crates'
+    let both = perf --against HEAD
+    assert ($both.exit_code == 0 and ($both.stdout | str contains "unchanged")) $both.stderr
 
     $flake | save -f flake.nix
     if not $dynamic {
@@ -219,6 +221,8 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
     let result = perf --against missing
     assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
+    let profile = perf profile workload --against $plain
+    assert ($profile.exit_code == 2 and ($profile.stderr | str contains "isn't a performance test crate")) $profile.stderr
     let result = perf --against $plain
     assert ($result.exit_code == 1 and ($result.stderr | str contains "isn't a performance test crate")) $result.stderr
     let result = perf --against HEAD

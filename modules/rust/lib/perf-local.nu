@@ -86,7 +86,7 @@ def local-tests [
     let cases = if $checks == null {
         [$selected]
     } else {
-        let old = previous-test $tmp $config $checks $selected $against $callers
+        let old = previous-test $tmp $checks $selected $against $callers
         if $old == null { return 2 }
         if $old.side.binaries == $selected.side.binaries {
             print $"($selected.id) unchanged: both build the same test binaries"
@@ -101,12 +101,11 @@ def local-tests [
     hotspots $results $against $callers --by-object=$by_object --full-names=$full_names
 }
 
-def previous-test [tmp: path, config: record, checks: string, selected: record, against: string, callers: bool] {
+def previous-test [tmp: path, checks: string, selected: record, against: string, callers: bool] {
     let name = $selected.crate
     let target = if $callers { "perf.callers" } else { "perf" }
-    let query = 'checks: checks."test-' + $name + '".' + $target + '.drvPath or null'
-    let drv = nix eval --json $checks --apply $query | from json
-    if $drv == null {
+    let query = 'checks: checks ? "test-' + $name + '".' + $target
+    if not (nix eval --json $checks --apply $query | from json) {
         if $callers {
             print -e $"No frame-pointer build for ($name) in ($against). Omit --callers to compare regular release profiles."
         } else {
@@ -114,8 +113,9 @@ def previous-test [tmp: path, config: record, checks: string, selected: record, 
         }
         return null
     }
-    let built = build-tests $tmp [$drv] --link previous
-    let side = test-side $config $built $name $drv
+    let binaries = nix build --out-link ($tmp | path join previous) --print-out-paths $"($checks).test-($name).($target)" | str trim | path expand
+    if $binaries == $selected.side.binaries { return $selected }
+    let side = $selected.side | update binaries $binaries
     let matches = tests $tmp $side | where id == $selected.test.id
     if ($matches | length) != 1 {
         print -e $"Expected one test named ($selected.id) in ($against), found ($matches | length)."

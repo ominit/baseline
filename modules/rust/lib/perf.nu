@@ -83,7 +83,9 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
     if $checks == null { return 2 }
     let crates = $config.crates
     let names = $crates | columns
-    let current = $names | each { $"\"($in)\"" } | str join " "
+    let current = if ($names | length) > 1 {
+        $names | each { $"\"($in)\"" } | str join " "
+    } else { "" }
     let query = 'checks: {
       drvs = builtins.listToAttrs (map (name: {
         inherit name;
@@ -103,18 +105,23 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
         print -e "No performance test crates. Set baseline.rust.tests.NAME.perf = true; in perSystem."
         return 2
     }
-    let missing = $names | where {|name| ($old.drvs | get $name) == null }
+    let missing = $names | where { $in not-in $old.crates }
     for name in $missing {
         print -e $"($name) isn't a performance test crate in ($against), so it can't be compared."
     }
     let names = $names | where { $in not-in $missing }
     if ($names | is-empty) { return 1 }
 
-    let drvs = $names | each {|name| [($old.drvs | get $name) ($crates | get $name | get binaries)] }
+    let drvs = $names | each {|name|
+        let previous = $old.drvs | get -o $name | default {
+            nix path-info --derivation $"($checks).test-($name).perf" | str trim
+        }
+        [$previous ($crates | get $name | get binaries)]
+    }
     let built = build-tests $tmp ($drvs | flatten)
     let compared = $names | zip $drvs | each {|pair|
         let sides = $pair.1 | each {|drv| test-side $config $built $pair.0 $drv }
-        let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id or $filter == $"($pair.0)::($in.id)" } }
+        let tests = $sides | uniq | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id or $filter == $"($pair.0)::($in.id)" } }
         {name: $pair.0 sides: $sides tests: $tests}
     }
     if ($compared | all { ($in.tests | flatten | is-empty) }) {
@@ -153,9 +160,9 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
     if $failed { 1 } else { 0 }
 }
 
-def build-tests [tmp: path, drvs: list<string>, --link: string = "tests"] {
+def build-tests [tmp: path, drvs: list<string>] {
     let outputs = $drvs | uniq | each { $in + "^out" }
-    nix build --json --out-link ($tmp | path join $link) ...$outputs
+    nix build --json --out-link ($tmp | path join tests) ...$outputs
     | from json | each { [$in.drvPath ($in.outputs.out | path expand)] } | into record
 }
 
@@ -173,7 +180,7 @@ def run-test [tmp: path, side: record, ...args: string]: nothing -> record {
 }
 
 def tests [tmp: path, side: record]: nothing -> table<id: string, file: string, test: string> {
-    open ($side.binaries | path join tests.json) | transpose file target | each {|binary|
+    open ($side.binaries | path join tests.json) | transpose file target | par-each --threads 4 --keep-order {|binary|
         let list = run-test $tmp $side $binary.file
         if $list.exit_code != 0 {
             error make {msg: $"($binary.target.name) can't list its tests:\n($list.stderr)"}
