@@ -142,9 +142,15 @@ def test [compare: path, --dynamic] {
 
     add-crate
     write-tests
+    let flake = open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.speed.perf = true;'
+    $flake | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.baseline-perf.perf = true;
+            checks.test-unrelated = throw "unrelated test unavailable";' | save -f flake.nix
     project relock
-    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
-            baseline.rust.tests.speed.perf = true;' | save -f flake.nix
+    commit 'Enable performance tests for both crates'
+
+    $flake | save -f flake.nix
     if not $dynamic {
         git add --all
         let stale = nix eval .#checks.x86_64-linux.test-speed.drvPath | complete
@@ -153,7 +159,7 @@ def test [compare: path, --dynamic] {
         let lock = open --raw baseline.lock | from json
         assert ($lock.perf.roots | all { $in starts-with 'speed ' }) ($lock.perf.roots | to nuon)
     }
-    commit 'Add performance tests'
+    commit 'Keep performance tests only for speed'
     let units = units compare $"path:($env.PWD)" $compare
     assert $units.ok $units.report
     nix build --no-link .#checks.x86_64-linux.test-speed
@@ -176,9 +182,11 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 0 and ($result.stdout | str contains 'unchanged')) $result.stderr
 
     write-tests --new
-    let result = perf --against HEAD
+    let result = perf --against HEAD^
     assert ($result.exit_code == 0) $result.stderr
     let lines = $result.stdout | lines
+    let removed = $lines | where { $in ends-with 'is only in HEAD^, not compared' }
+    assert ($removed == ['performance test crate baseline-perf is only in HEAD^, not compared']) $result.stdout
     assert ($result.stdout | str contains 'test:other::steady') $result.stdout
     let changing = results $result.stdout changing
     assert ($changing =~ 'wall time.*faster' and $changing =~ 'memory.*less') $changing
@@ -200,7 +208,7 @@ def test [compare: path, --dynamic] {
     let one_side = results $result.stdout one_side
     assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*slower') $one_side
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
-    assert ("  test:speed::added isn't in HEAD, not compared" in $lines) $result.stdout
+    assert ("  test:speed::added isn't in HEAD^, not compared" in $lines) $result.stdout
     assert (not ($result.stdout | str contains 'ignored')) $result.stdout
     commit 'Speed up'
 

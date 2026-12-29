@@ -63,16 +63,29 @@ def main [
 
 def compare [tmp: path, root: path, revision: string, against: string, filter: oneof<string, nothing>]: nothing -> int {
     let names = $crates | columns
-    let checks = $names | each { $"\"($in)\"" } | str join " "
-    let old = nix eval --json $"git+file://($root | url encode)?rev=($revision)#checks.($system)" --apply $"checks: builtins.listToAttrs \(map \(name: {inherit name; value = checks.\"test-${name}\".perf.drvPath or null;}) [($checks)])" | from json
-    let missing = $names | where {|name| ($old | get $name) == null }
+    let current = $names | each { $"\"($in)\"" } | str join " "
+    let query = 'checks: {
+      drvs = builtins.listToAttrs (map (name: {
+        inherit name;
+        value = checks."test-${name}".perf.drvPath or null;
+      }) [' + $current + ']);
+      crates = builtins.concatMap (key:
+        let match = builtins.match "test-(.+)" key;
+        in if match != null && (builtins.tryEval (checks.${key} ? perf)).value then match else []
+      ) (builtins.attrNames checks);
+    }'
+    let old = nix eval --json $"git+file://($root | url encode)?rev=($revision)#checks.($system)" --apply $query | from json
+    for name in ($old.crates | where { $in not-in $names }) {
+        print $"performance test crate ($name) is only in ($against), not compared"
+    }
+    let missing = $names | where {|name| ($old.drvs | get $name) == null }
     for name in $missing {
         print -e $"($name) isn't a performance test crate in ($against), so it can't be compared."
     }
     let names = $names | where { $in not-in $missing }
     if ($names | is-empty) { return 1 }
 
-    let drvs = $names | each {|name| [($old | get $name) ($crates | get $name | get binaries)] }
+    let drvs = $names | each {|name| [($old.drvs | get $name) ($crates | get $name | get binaries)] }
     let built = nix build --json --out-link ($tmp | path join tests) ...($drvs | flatten | uniq | each { $in + "^out" }) | from json
     let compared = $names | zip $drvs | each {|pair|
         let settings = $crates | get $pair.0
