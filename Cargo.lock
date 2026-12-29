@@ -96,6 +96,7 @@ name = "baseline-perf"
 version = "0.1.0"
 dependencies = [
  "baseline-build",
+ "baseline-compare",
  "baseline-gen",
  "baseline-lock",
  "serde_json",

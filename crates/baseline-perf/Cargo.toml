@@ -6,6 +6,7 @@ version.workspace = true
 
 [dev-dependencies]
 baseline-build.workspace = true
+baseline-compare.workspace = true
 baseline-gen.workspace = true
 baseline-lock.workspace = true
 serde_json.workspace = true

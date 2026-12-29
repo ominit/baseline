@@ -15,6 +15,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 baseline-build.path = "crates/baseline-build"
+baseline-compare.path = "crates/baseline-compare"
 baseline-gen.path = "crates/baseline-gen"
 baseline-lock.path = "crates/baseline-lock"
 clap = { version = "4.6.10", features = ["derive", "env"] }
