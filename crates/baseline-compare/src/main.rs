@@ -14,6 +14,9 @@ struct Args {
 
     /// Log of baseline's build.
     baseline: PathBuf,
+
+    #[arg(long)]
+    perf: bool,
 }
 
 fn build(path: &Path) -> Result<Build, String> {
@@ -25,13 +28,16 @@ fn build(path: &Path) -> Result<Build, String> {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let (cargo, baseline) = match (build(&args.cargo), build(&args.baseline)) {
+    let (mut cargo, baseline) = match (build(&args.cargo), build(&args.baseline)) {
         (Ok(cargo), Ok(baseline)) => (cargo, baseline),
         (Err(error), _) | (_, Err(error)) => {
             eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
+    if args.perf {
+        cargo.expect_perf_symbols();
+    }
     let report = cargo.compare(&baseline);
     print!("{}", report.text);
     println!(

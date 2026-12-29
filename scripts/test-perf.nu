@@ -41,7 +41,8 @@ baseline-perf = { path = "../baseline-perf" }
     '' | save crates/speed/src/lib.rs
     '#[test] fn steady() {}' | save crates/speed/tests/other.rs
     let manifest = open Cargo.toml
-    $manifest | update workspace.members { append [crates/speed crates/baseline-perf] } | to toml | save -f Cargo.toml
+    $manifest | update workspace.members { append [crates/speed crates/baseline-perf] }
+    | upsert profile.release.strip true | to toml | save -f Cargo.toml
 }
 
 def write-tests [--new, --broken] {
@@ -233,6 +234,9 @@ def test [compare: path, --dynamic] {
     let binaries = nix build --no-link --print-out-paths .#checks.x86_64-linux.test-speed.perf | str trim
     let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test and target.name == speed | first | get file
     let test = $binaries | path join tests $file
+    assert ((^readelf -SW $test) | str contains ".symtab")
+    let package = nix build --no-link --print-out-paths .#packages.x86_64-linux.crate-0000 | str trim
+    assert (not ((^readelf -SW ($package | path join bin crate-0000-b0)) | str contains ".symtab"))
     sections $test
     profiles
     for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {

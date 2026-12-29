@@ -65,7 +65,7 @@ def describe [data: record, label: string, callers: bool] {
         return false
     }
     if ($data.rows | any { "[unresolved]" in $in.symbol }) {
-        print -e "Some symbols could not be resolved. Check whether the release profile strips symbols."
+        print -e "Some symbols could not be resolved. Use --by-object to group samples by executable or library."
     }
     if $callers and not ($data.rows | any { " <- " in $in.symbol }) {
         print -e "No callers were recovered. Only the sampled functions are shown."

@@ -57,6 +57,37 @@ fn paths_name_the_unit_or_package_they_point_into() {
 }
 
 #[test]
+fn perf_keeps_symbols_only_for_test_executables() {
+    for (command, changed) in [
+        ("rustc --test", true),
+        ("rustc --cfg test --crate-type bin", true),
+        ("rustc --crate-type lib", false),
+        ("rustc --crate-type bin", false),
+        ("rustdoc --test", false),
+    ] {
+        let build = |strip: &str| {
+            crate::Build::parse(&format!(
+                "     Running `CARGO_PKG_NAME=app CARGO_PKG_VERSION=1.0.0 {command} src/lib.rs -Cstrip={strip}`\n"
+            )).expect("parsed")
+        };
+        let mut cargo = build("symbols");
+        assert_eq!(cargo.compare(&build("debuginfo")).differences, 1);
+        cargo.expect_perf_symbols();
+        assert_eq!(
+            cargo.compare(&build("debuginfo")).matching,
+            usize::from(changed)
+        );
+        assert_eq!(
+            cargo.compare(&build("symbols")).differences,
+            usize::from(changed)
+        );
+        let mut unstripped = build("none");
+        unstripped.expect_perf_symbols();
+        assert_eq!(unstripped.compare(&build("none")).matching, 1);
+    }
+}
+
+#[test]
 fn a_different_flag_is_kept() {
     let a = units(&parse(&build("/ws", "/t", "1111", "3")).expect("parsed")).expect("units");
     let b = units(&parse(&build("/ws", "/t", "1111", "0")).expect("parsed")).expect("units");

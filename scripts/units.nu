@@ -65,7 +65,8 @@ export def compare [project: string, compare: path, --members: list<string>]: no
     }
     let outputs = $build.stdout | from json | each { $in.outputs.out }
     let results = $profiles | zip ($outputs | skip 1) | each {|log|
-        ^$compare ($outputs.0 | path join $"($log.0).log") $log.1 | complete
+        let flags = if $log.0 == "perf" { [--perf] } else { [] }
+        ^$compare ...$flags ($outputs.0 | path join $"($log.0).log") $log.1 | complete
     }
     let tests = if $members == null {
         {ok: true report: ""}

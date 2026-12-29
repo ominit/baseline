@@ -155,6 +155,8 @@
     makeUnit = key: entry: let
       package = packageOf key;
       attrs = crateTemplates.${nameOf package} or defaultTemplate;
+      profile = data.profiles.${entry.profile};
+      keepSymbols = name == "perf" && lib.hasSuffix " test" key && profile.strip.resolved.Named or null == "symbols";
       instrument = framePointers && name == "perf" && !lib.hasSuffix " host" key && !lib.hasSuffix " build-script run" key && !lib.hasSuffix " doctest" key;
       contentAddressed =
         dynamic
@@ -175,7 +177,10 @@
             {
               inherit key config;
               entry = entry // lib.optionalAttrs instrument {framePointers = true;};
-              profile = data.profiles.${entry.profile};
+              profile =
+                if keepSymbols
+                then profile // {strip.resolved.Named = "debuginfo";}
+                else profile;
               inherit (sources.${package}) dir root;
               primary = rootsByPackage ? ${package};
               deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
