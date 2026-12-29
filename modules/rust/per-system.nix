@@ -238,26 +238,12 @@
   in
     check // lib.optionalAttrs test.perf {perf = binaries;};
 
+  cli = import ./lib/cli.nix {
+    inherit lib pkgs system timeTest perf testBinaries testSettings guests vm;
+    inherit (inputs) rewind;
+  };
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;
 in {
-  apps =
-    lib.optionalAttrs (system == "x86_64-linux") {
-      fuzz = import ./lib/fuzz.nix {
-        inherit pkgs guests vm;
-        inherit (inputs) rewind;
-        crates = lib.filter (name: (testSettings name).fuzz) (builtins.attrNames guests);
-      };
-    }
-    // lib.optionalAttrs (perf != []) {
-      perf = import ./lib/perf.nix {
-        inherit lib pkgs system timeTest;
-        crates = lib.genAttrs perf (name: {
-          binaries = testBinaries.${name};
-          inherit (testSettings name) inputs env;
-        });
-      };
-    };
-
   baseline = {
     crates = lib.mapAttrs (_: member: member.build) units.members;
     inherit testBinaries;
@@ -281,9 +267,11 @@ in {
       nativeBuildInputs = [pkgs.pkg-config];
     };
     devShell = {
+      inherit (cli) commandData;
       stdenv = lib.mkDefault (withMold pkgs.clangStdenv);
       packages =
         [
+          cli.package
           pkgs.cargo-autoinherit
           pkgs.cargo-nextest
           pkgs.just

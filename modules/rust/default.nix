@@ -122,7 +122,7 @@ in {
                   type = lib.types.bool;
                   default = !config.perf;
                   defaultText = lib.literalExpression "!config.perf";
-                  description = "Whether `nix run .#fuzz` includes the crate when run without --crate.";
+                  description = "Whether `baseline fuzz` includes the crate when run without --crate.";
                 };
                 extraFeatureSets = lib.mkOption {
                   type = lib.types.listOf (lib.types.nonEmptyListOf lib.types.nonEmptyStr);
@@ -132,7 +132,7 @@ in {
                 perf = lib.mkOption {
                   type = lib.types.bool;
                   default = false;
-                  description = "Whether the crate holds performance tests, which are built with the release profile and timed by `nix run .#perf`.";
+                  description = "Whether the crate holds performance tests, which are built with the release profile and timed by `baseline perf`.";
                 };
                 vm = lib.mkEnableOption "running the tests as an unprivileged user in a NixOS VM, for tests the build sandbox can't run";
               };

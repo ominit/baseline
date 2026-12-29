@@ -64,7 +64,7 @@ fn added_later() { spin(500_000); }'
 }
 
 def --wrapped perf [...args: string]: nothing -> record {
-    let result = nix run .#perf -- ...$args | complete
+    let result = baseline perf ...$args | complete
     print $result.stdout
     $result
 }
@@ -232,8 +232,8 @@ def test [compare: path, --dynamic] {
     assert ($result.stdout | str contains 'test:speed::added_later (whole test)') $result.stdout
 }
 
-# Adds performance tests to a generated workspace and checks what `nix run
-# .#perf` says about changes to them. Run it from `nix develop`.
+# Adds performance tests to a generated workspace and checks what `baseline perf`
+# says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
     verdicts
     child-cpu-time

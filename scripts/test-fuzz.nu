@@ -36,7 +36,7 @@ fn silent_failures() {
 }
 
 def test [dir: path] {
-    let r = nix run $"path:($dir)#fuzz" -- --schedules 1 | complete
+    let r = do { cd $dir; baseline fuzz --schedules 1 | complete }
     assert ($r.exit_code == 1) $r.stderr
     assert ($r.stdout | str contains 'silent_failures ... ok') $r.stdout
     for excluded in [crate-0001 crate-0002] {

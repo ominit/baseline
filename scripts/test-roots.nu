@@ -76,7 +76,10 @@ def test [tmp: path, --dynamic] {
         let graph = units rebuilds $"path:($env.PWD)" ($tmp | path join graph) --bundles
         assert equal ($graph.bundles | columns | sort) ($wrappers.packages | values | append ($wrappers.tests | values) | sort)
     }
-    let fuzz = nix run .#fuzz -- --schedules 1 --crate missing | complete
+    let help = nix develop -c baseline help
+    assert ($help | str contains "baseline perf --against")
+    assert ($help | str contains "baseline fuzz --schedules")
+    let fuzz = baseline fuzz --schedules 1 --crate missing | complete
     let choices = $expected | where $it != unit | str join ', '
     assert ($fuzz.exit_code == 2 and ($fuzz.stderr | str contains $"Choose from: ($choices)")) $fuzz.stderr
     let flake = open --raw flake.nix

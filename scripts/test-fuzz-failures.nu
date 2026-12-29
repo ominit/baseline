@@ -3,18 +3,22 @@
 use std/assert
 
 const fuzz = path self ../modules/rust/lib/fuzz.nu
+const cli = path self ../modules/rust/lib/cli.nu
 
 def fixture [] {
-    'const runners = {}
-const workspace = "suite"
-const workspace_crates = ["example"]
-const vm = {cores: 1 memSize: 512}
-const engine = "engine"
-' + (open --raw $fuzz) | save fuzz.nu
+    'const system = "x86_64-linux"
+' + (open --raw $cli) + (open --raw $fuzz) | save baseline
+    {runners: {}, workspace: "suite", enabled: ["example"], vm: {cores: 1 memSize: 512}, engine: "engine"} | save config.json
 
     mkdir bin
     let header = $"#!($nu.current-exe) -n\n"
-    $header + 'print $env.PWD' | save bin/nix
+    $header + 'def --wrapped main [...args] {
+    if ($args | last | str ends-with ".baseline.fuzz") {
+        print ($env.PWD | path join config.json)
+    } else {
+        print $env.PWD
+    }
+}' | save bin/nix
     $header + 'def --wrapped main [...args: string] {
     $"($args.1)\n" | save --append $env.ROOTS
     exit ($env.ROOT_STATUS | into int)
@@ -45,7 +49,7 @@ def fuzz [report: any, --check: int = 1, --root: int = 0, --log: int = 0] {
     $env.CHECK_STATUS = $check | into string
     $env.ROOT_STATUS = $root | into string
     $env.LOG_STATUS = $log | into string
-    let result = nu -n fuzz.nu --schedules 3 | complete
+    let result = nu -n baseline fuzz --schedules 3 | complete
     $result | insert roots (if ("roots" | path exists) { open --raw roots | lines } else { [] })
 }
 

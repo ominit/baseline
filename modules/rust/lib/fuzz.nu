@@ -1,10 +1,17 @@
 # Runs the workspace's tests in a VM under different thread schedules, to find
 # bugs that depend on timing, such as races and deadlocks.
 #
+#   baseline fuzz --schedules COUNT [--crate NAME]
+#   baseline fuzz --schedules 10 --crate cli
+#
+# Without --crate, run each crate with fuzzing enabled. Use --crate to select
+# a single member, even if excluded. Requires x86_64 Linux and KVM.
+#
 # A schedule is one run of all of a crate's tests. The first schedule is an
 # ordinary run. In the others the VM switches between threads at different
 # points, picked from a seed that is new each time the command runs. The seed is
-# printed.
+# printed. Rewind stops early when a result changes and tries to narrow
+# the difference. The report includes replay commands for the recorded runs.
 #
 # A schedule fails if:
 #   exit-zero   a test fails, or the tests run for over 30 minutes
@@ -23,7 +30,7 @@
 #
 # Exit status: 0 if every schedule passed, 1 if one failed, 2 for invalid
 # arguments.
-def main [
+def "main fuzz" [
     --crate: string # Only this crate, instead of every crate with fuzzing enabled.
     --schedules: int # Required. Thread schedules to run per crate.
 ] {
@@ -35,24 +42,28 @@ def main [
         print -e "--schedules must be positive"
         exit 2
     }
-    if $crate != null and $crate not-in $runners {
-        print -e $"Unknown crate '($crate)'. Choose from: ($runners | columns | str join ', ')"
+    if $system != "x86_64-linux" {
+        print -e "Thread fuzzing requires x86_64-linux with KVM."
         exit 2
     }
-
-    let tmp = mktemp -d
-    let status = try {
-        fuzz $tmp $schedules $crate
-    } finally {
-        rm -rf $tmp
-    }
-    exit $status
+    with-project fuzz {|tmp config| fuzz $tmp $config $schedules $crate }
 }
 
-def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> int {
-    let recipe = if $crate == null { $workspace } else { $runners | get $crate }
+def fuzz [tmp: path, config: record, schedules: int, crate: oneof<string, nothing>]: nothing -> int {
+    let runners = $config.runners
+    let vm = $config.vm
+    if $crate != null and $crate not-in $runners {
+        print -e $"Unknown crate '($crate)'. Choose from: ($runners | columns | str join ', ')"
+        return 2
+    }
+    let crates = if $crate == null { $config.enabled } else { [$crate] }
+    if ($crates | is-empty) {
+        print "No crates selected for fuzzing."
+        return 0
+    }
+    let recipe = if $crate == null { $config.workspace } else { $runners | get $crate }
     let suite = (nix build --no-print-missing --out-link ($tmp | path join suite) --print-out-paths $"($recipe)^out" | str trim)
-    let package = (nix build --out-link ($tmp | path join rewind) --print-out-paths -f $engine | str trim)
+    let package = (nix build --out-link ($tmp | path join rewind) --print-out-paths -f $config.engine | str trim)
     let rewind = $package | path join bin rewind
     let seed = random int 0..2147483647
     let perturbed = $schedules - 1
@@ -61,7 +72,6 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         --property exit-zero --property no-crash --property no-orphans --property sdk
         --cores $vm.cores --mem $vm.memSize --cwd /build --store-path $suite
     ]
-    let crates = if $crate == null { $workspace_crates } else { [$crate] }
     let count = if $schedules == 1 { "1 schedule" } else { $"($schedules) schedules" }
     mut failed = []
     for name in $crates {

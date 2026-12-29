@@ -2,7 +2,11 @@ const runs = 20
 
 # Compare performance tests on another git revision and the working copy.
 #
-# Performance tests are the tests of crates with `perf = true` in the Nix config.
+#   baseline perf --against REV [test-name-filter]
+#   baseline perf --against HEAD parse
+#
+# Pass a Git revision such as main or HEAD. The optional filter matches part of a test name.
+# Enable performance tests with baseline.rust.tests.NAME.perf = true; in perSystem.
 # They're built with the release profile. Each test runs 20 times on both sides,
 # alternating, after a warmup on each side. Results are medians, revision first.
 #
@@ -32,7 +36,7 @@ const runs = 20
 #
 # Exit status: 0 for a completed comparison, 1 if a build, test or measurement
 # failed, 2 for invalid arguments.
-def main [
+def "main perf" [
     test?: string # Only tests with this in their name.
     --against: string # Required. Git revision to compare with.
 ] {
@@ -40,28 +44,24 @@ def main [
         print -e "Pass --against <revision>, the git revision to compare your working copy with. See --help."
         exit 2
     }
+    with-project perf {|tmp config| compare $tmp $config $against $test }
+}
+
+def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>]: nothing -> int {
+    let git = $config.git
+    let crates = $config.crates
     let root = ^$git rev-parse --show-toplevel | complete
     if $root.exit_code != 0 {
         print -e "Run this in the project's git repository."
-        exit 2
+        return 2
     }
     let root = $root.stdout | str replace -r '\n$' ''
     let revision = ^$git -C $root rev-parse --verify --quiet --end-of-options $"($against)^{commit}" | complete
     if $revision.exit_code != 0 {
         print -e $"Git has no revision '($against)'."
-        exit 2
+        return 2
     }
-
-    let tmp = mktemp -d
-    let status = try {
-        compare $tmp $root ($revision.stdout | str trim) $against $test
-    } finally {
-        rm -rf $tmp
-    }
-    exit $status
-}
-
-def compare [tmp: path, root: path, revision: string, against: string, filter: oneof<string, nothing>]: nothing -> int {
+    let revision = $revision.stdout | str trim
     let names = $crates | columns
     let current = $names | each { $"\"($in)\"" } | str join " "
     let query = 'checks: {
@@ -78,6 +78,11 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
     for name in ($old.crates | where { $in not-in $names }) {
         print $"performance test crate ($name) is only in ($against), not compared"
     }
+    if ($names | is-empty) {
+        if ($old.crates | is-not-empty) { return 0 }
+        print -e "No performance test crates. Set baseline.rust.tests.NAME.perf = true; in perSystem."
+        return 2
+    }
     let missing = $names | where {|name| ($old.drvs | get $name) == null }
     for name in $missing {
         print -e $"($name) isn't a performance test crate in ($against), so it can't be compared."
@@ -90,7 +95,7 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
     let compared = $names | zip $drvs | each {|pair|
         let settings = $crates | get $pair.0
         let binaries = $pair.1 | each {|drv| $built | where drvPath == $drv | first | get outputs.out | path expand }
-        let sides = $binaries | each {|path| {binaries: $path env: $settings.env} }
+        let sides = $binaries | each {|path| {binaries: $path env: $settings.env timer: $config.timer} }
         let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id } }
         {name: $pair.0 sides: $sides tests: $tests}
     }
@@ -114,7 +119,7 @@ def compare [tmp: path, root: path, revision: string, against: string, filter: o
         let shared = $new | where id in $known
         for test in $shared {
             let others = $old | where id == $test.id | first
-            if $events == "" { $events = available-events }
+            if $events == "" { $events = available-events $config.timer }
             let samples = sample $tmp $crate.sides [$others $test] $events
             if $samples == null {
                 $failed = true
@@ -133,7 +138,7 @@ def run-test [tmp: path, side: record, ...args: string]: nothing -> record {
     let dir = mktemp -d --tmpdir-path $tmp
     let home = $dir | path join home
     mkdir $home
-    let result = ^env -i $"HOME=($home)" $"TMPDIR=($dir)" ...$side.env $time_test $side.binaries ...$args | complete
+    let result = ^env -i $"HOME=($home)" $"TMPDIR=($dir)" ...$side.env $side.timer $side.binaries ...$args | complete
     rm -rf $dir
     $result
 }
@@ -157,7 +162,7 @@ def counters [output: string]: nothing -> record {
     | reduce --fold {} {|row counts| $counts | insert $row.event $row.value }
 }
 
-def available-events []: nothing -> string {
+def available-events [time_test: path]: nothing -> string {
     let events = "duration_time,software/config=1,name=task-clock-ns/"
     let all = $"($events),instructions:u"
     let probe = ^env -i $time_test $all | complete

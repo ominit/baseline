@@ -72,7 +72,7 @@ def paths [] {
     in {
       release = flake.packages.x86_64-linux.example.drvPath;
       helper = checks.test-helper.drvPath;
-      fuzz = flake.apps.x86_64-linux.fuzz.program;
+      fuzz = flake.devShells.x86_64-linux.default.baseline.fuzz.drvPath;
       test = checks.test-example.drvPath;
     }' | from json
 }

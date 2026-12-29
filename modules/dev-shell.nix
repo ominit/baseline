@@ -10,6 +10,11 @@
         default = [];
         description = "Packages in the default dev shell.";
       };
+      commandData = lib.mkOption {
+        type = lib.types.lazyAttrsOf lib.types.package;
+        default = {};
+        internal = true;
+      };
       buildInputs = lib.mkOption {
         type = lib.types.listOf lib.types.package;
         default = [];
@@ -38,6 +43,7 @@
   in {
     devShells.default = lib.mkDefault ((pkgs.mkShell.override {inherit (cfg) stdenv;}) {
       inherit (cfg) packages buildInputs env;
+      passthru.baseline = cfg.commandData;
     });
   };
 }

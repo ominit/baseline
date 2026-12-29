@@ -97,11 +97,11 @@ The VM requires KVM. It runs the same test binaries as an unprivileged user with
 
 ### Fuzzing thread schedules
 
-On x86_64 Linux with KVM, the `fuzz` app runs each member's tests under different thread schedules using [Rewind VM](https://rewindvm.dev/). It reuses the compiled test binaries and test settings, whether or not `vm` is enabled.
+On x86_64 Linux with KVM, `baseline fuzz` in the dev shell runs each member's tests under different thread schedules using [Rewind VM](https://rewindvm.dev/). It reuses the compiled test binaries and test settings, whether or not `vm` is enabled.
 
 ```sh
-nix run .#fuzz -- --schedules <count>
-nix run .#fuzz -- --schedules <count> --crate cli
+baseline fuzz --schedules <count>
+baseline fuzz --schedules <count> --crate cli
 ```
 
 `--schedules` is required and sets how many schedules each crate gets. More schedules catch rarer bugs but take longer. The count includes the unperturbed run, so `--schedules 2` runs the tests once normally and once with a different schedule. Each invocation picks a fresh seed.
@@ -125,11 +125,11 @@ A false `always!` or a call to `rewind_sdk::unreachable!` fails the schedule. If
 
 On Linux, baseline can compare your working copy with a Git revision using ordinary Rust tests. It measures wall time, CPU time, peak memory and, when available, user-space instructions.
 
-Put the tests in a separate crate and set `baseline.rust.tests.my-perf.perf = true;` in `perSystem`. `nix flake check` runs them once in release mode. To compare all tests or filter by name:
+Put the tests in a separate crate and set `baseline.rust.tests.my-perf.perf = true;` in `perSystem`. `nix flake check` runs them once in release mode. To compare all tests or filter by name in the dev shell:
 
 ```sh
-nix run .#perf -- --against main
-nix run .#perf -- --against HEAD resize_long_chat
+baseline perf --against main
+baseline perf --against HEAD resize_long_chat
 ```
 
 After a warmup, baseline alternates between the two builds for 20 runs each and compares the medians. It flags changes that stand out from the variation between runs and reach at least 2% for time, 0.1% for instructions, or both 2% and 1 MiB for memory.
