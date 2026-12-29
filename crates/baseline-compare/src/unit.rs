@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests;
+mod variants;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -8,7 +9,7 @@ use crate::log::Command;
 
 /// A command reduced to what decides its output. Paths name the package or unit they point into,
 /// and what only differs between two builds of the same thing is left out.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit {
     pub key: String,
     pub args: BTreeSet<String>,
@@ -292,16 +293,21 @@ fn program(command: &Command) -> Option<&str> {
         .and_then(|name| name.to_str())
 }
 
+enum Directory {
+    Package(String),
+    Output(usize),
+}
+
 struct Paths {
-    files: HashMap<String, String>,
-    variants: HashMap<String, String>,
-    dirs: Vec<(String, String)>,
+    files: HashMap<String, usize>,
+    dirs: Vec<(String, Directory)>,
+    outputs: Vec<String>,
 }
 
 impl Paths {
     fn normalize(&self, value: &str) -> String {
-        if let Some(name) = self.files.get(value) {
-            return name.clone();
+        if let Some(&i) = self.files.get(value) {
+            return self.outputs[i].clone();
         }
         let start = self
             .dirs
@@ -309,30 +315,14 @@ impl Paths {
         let mut value = value.to_owned();
         for (dir, name) in &self.dirs[start..] {
             if value.contains(dir.as_str()) {
+                let name = match name {
+                    Directory::Package(package) => package,
+                    Directory::Output(i) => &self.outputs[*i],
+                };
                 value = value.replace(dir.as_str(), name);
             }
         }
         value
-    }
-
-    fn record_variants(&mut self, key: &str, producers: Vec<&Rustc>) {
-        if producers.len() < 2 {
-            return;
-        }
-        let mut variants: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for rustc in producers {
-            variants.entry(rustc.features()).or_default().push(rustc);
-        }
-        if variants.len() < 2 {
-            return;
-        }
-        for (features, producers) in variants {
-            let features = features.into_iter().collect::<Vec<_>>().join(",");
-            for output in producers.into_iter().flat_map(Rustc::outputs) {
-                self.variants
-                    .insert(output, format!("<{key} features=[{features}]>"));
-            }
-        }
     }
 }
 
@@ -356,28 +346,31 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
     let mut dirs = BTreeMap::new();
     for (command, package) in commands.iter().zip(&packages) {
         if let Some(dir) = command.env.get("CARGO_MANIFEST_DIR") {
-            dirs.insert(dir.clone(), format!("<{package}>"));
+            dirs.insert(dir.clone(), Directory::Package(format!("<{package}>")));
         }
     }
-    for ((command, package), rustc) in commands.iter().zip(&packages).zip(&rustc) {
-        if rustc.is_none()
+    let mut outputs = vec![String::new(); commands.len()];
+    let mut producers: HashMap<_, Vec<_>> = HashMap::new();
+    for (i, command) in commands.iter().enumerate() {
+        if rustc[i].is_none()
             && let Some(dir) = command.env.get("OUT_DIR")
         {
-            dirs.insert(dir.clone(), format!("<{package} OUT_DIR>"));
+            let key = format!("{} OUT_DIR", packages[i]);
+            outputs[i] = format!("<{key}>");
+            producers.entry(key).or_default().push(i);
+            dirs.insert(dir.clone(), Directory::Output(i));
         }
     }
-    let mut dirs: Vec<(String, String)> = dirs.into_iter().collect();
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
     dirs.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.len()));
     let mut paths = Paths {
         files: HashMap::new(),
-        variants: HashMap::new(),
         dirs,
+        outputs,
     };
 
-    let mut keys = Vec::new();
-    let mut compiled = HashMap::new();
-    let mut producers: HashMap<_, Vec<_>> = HashMap::new();
-    for (package, rustc) in packages.iter().zip(&rustc) {
+    let mut compiled = Vec::new();
+    for (i, (package, rustc)) in packages.iter().zip(&rustc).enumerate() {
         if let Some(rustc) = rustc {
             let input = rustc
                 .inputs()
@@ -387,22 +380,20 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
                 .join(" ");
             let key = format!("{package} {} {input}", rustc.kind());
             for output in rustc.outputs() {
-                paths.files.insert(output.clone(), format!("<{key}>"));
-                compiled.insert(output, input.clone());
+                paths.files.insert(output, i);
             }
-            producers.entry(key.clone()).or_default().push(rustc);
-            keys.push(Some(key));
+            paths.outputs[i] = format!("<{key}>");
+            producers.entry(key.clone()).or_default().push(i);
+            compiled.push(Some((key, input)));
         } else {
-            keys.push(None);
+            compiled.push(None);
         }
     }
 
-    for (key, group) in producers {
-        paths.record_variants(&key, group);
-    }
-
-    let mut units = Vec::new();
-    for (((command, package), rustc), key) in commands.iter().zip(&packages).zip(&rustc).zip(keys) {
+    let unit = |i: usize, paths: &Paths| {
+        let command = &commands[i];
+        let package = &packages[i];
+        let rustc = &rustc[i];
         let env = command
             .env
             .iter()
@@ -421,8 +412,8 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
         let mut args = BTreeSet::new();
         let mut ordered: BTreeMap<Sequence, Vec<String>> = BTreeMap::new();
         let key = if let Some(rustc) = rustc {
-            for arg in rustc.args_without_sidecars(&paths) {
-                let Some(value) = normalize_arg(arg, &paths) else {
+            for arg in rustc.args_without_sidecars(paths) {
+                let Some(value) = normalize_arg(arg, paths) else {
                     continue;
                 };
                 if let Some(sequence) = arg.sequence() {
@@ -431,7 +422,8 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
                     args.insert(value);
                 }
             }
-            key.expect("rustc unit has a key")
+            let (key, _) = compiled[i].as_ref().expect("rustc unit has a key");
+            key.clone()
         } else {
             let argv = command
                 .args
@@ -439,19 +431,24 @@ pub fn units(commands: &[Command]) -> Result<Vec<Unit>, String> {
                 .map(|arg| paths.normalize(arg))
                 .collect();
             ordered.insert(Sequence::Script, argv);
-            match compiled.get(&command.program) {
-                Some(input) => format!("{package} run {input}"),
+            match paths.files.get(&command.program) {
+                Some(&producer) => {
+                    let (_, input) = compiled[producer].as_ref().expect("compiled input");
+                    args.insert(paths.outputs[producer].clone());
+                    format!("{package} run {input}")
+                }
                 None => format!("{package} {}", paths.normalize(&command.program)),
             }
         };
-        units.push(Unit {
+        Unit {
             key,
             args,
             ordered,
             env,
-        });
-    }
-    Ok(units)
+        }
+    };
+    paths.record_variants(producers, commands, &rustc, unit);
+    Ok((0..commands.len()).map(|i| unit(i, &paths)).collect())
 }
 
 fn normalize_arg(arg: &Arg, paths: &Paths) -> Option<String> {
@@ -487,11 +484,7 @@ fn normalize_arg(arg: &Arg, paths: &Paths) -> Option<String> {
                 } else {
                     ""
                 };
-                let producer = paths
-                    .variants
-                    .get(path)
-                    .cloned()
-                    .unwrap_or_else(|| paths.normalize(path));
+                let producer = paths.normalize(path);
                 format!("--extern {crate_name}={producer}{suffix}")
             }
             None => format!("--extern {value}"),

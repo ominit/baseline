@@ -1,3 +1,5 @@
+mod variants;
+
 use super::compare;
 use crate::log::parse;
 use crate::unit::{Unit, units};
