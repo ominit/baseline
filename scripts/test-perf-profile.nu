@@ -26,5 +26,9 @@ export def main [] {
     assert ($diff.delta == [5.5 -1.0 -0.5])
     let stack = parse-profile "1 | 1003009 | app |[.] spin\n# Callers\n 1003009 \n\t a8 spin (/bin/app)\n\t ab parent (/bin/app)\n\n" app true
     assert ($stack.rows.0.symbol == 'spin <- parent')
+    let partial = parse-profile "2 | 2006018 | app |[.] spin\n# Callers\n 1003009 \n\t a8 spin (/bin/app)\n\n 1003009 \n\n" app true
+    assert (($partial.rows.symbol | sort) == ["[unresolved]" spin])
+    assert (($partial.rows.period | math sum) == 2006018)
+    assert error { parse-profile "1 | 1003009 | app |[.] spin\n# Callers\n 1003009 \n\t malformed\n\n" app true }
     assert error { parse-profile "2 | 1003009 | app |[.] missing\n# Callers\n" app true }
 }

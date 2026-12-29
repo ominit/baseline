@@ -13,8 +13,11 @@ def stacks [script: string, file: string] {
         let lines = $block | lines
         let period = $lines | first | str trim | into int
         let frames = $lines | skip 1 | parse -r '^\s*[a-fA-F0-9]+\s+(?<symbol>.+) \((?<dso>.+)\)$'
-        if ($frames | is-empty) or ($frames | length) != (($lines | length) - 1) {
+        if ($frames | length) != (($lines | length) - 1) {
             error make {msg: "Could not read every frame of a CPU sample."}
+        }
+        if ($frames | is-empty) {
+            return {count: 1 period: $period dso: "[unknown]" symbol: "[unresolved]"}
         }
         let names = $frames.symbol | each { symbol $in }
         {count: 1 period: $period dso: (object $frames.0.dso $file) symbol: ($names | str join ' <- ')}
