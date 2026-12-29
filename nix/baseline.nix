@@ -1,4 +1,4 @@
-{
+{inputs, ...}: {
   baseline.rust = {
     enable = true;
     dynamicDerivations.enable = true;
@@ -22,5 +22,6 @@
       };
     };
     packages = baseline.crates;
+    checks = import ./integration.nix {inherit inputs pkgs baseline;};
   };
 }

@@ -35,22 +35,11 @@ def main [
         rm --recursive --force $dir
         project generate $bin $after $dir $seed $crates --dynamic=$dynamic
 
-        let flake = $"path:($dir)#checks.x86_64-linux"
-        let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
-        if $checks.exit_code != 0 {
-            error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
+        let result = check $dir $compare
+        if not $result.ok {
+            $result.report | save --force ($dir | path join units.txt)
         }
-        let names = $checks.stdout | from json
-        let build = build ($names | append release-outputs | each {|check| $"($flake).($check)" }) --logs
-        let failed = $build.failed.drv | str replace --regex `^test-(.*)$` `$1` | uniq | sort
-        let tests = $build.log | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
-        let members = $names | str replace --regex "^test-" ""
-        let units = units compare $"path:($dir)" $compare --members $members
-        if not $units.ok {
-            $units.report | save --force ($dir | path join units.txt)
-        }
-        let failed = if $units.ok { $failed } else { $failed | append units }
-        {seed: $seed ok: ($build.ok and $units.ok) failed: ($failed | str join " ") tests: ($tests | str join ", ")}
+        {seed: $seed} | merge ($result | reject report)
     } | sort-by seed
 
     let failures = $results | where not ok | reject ok
@@ -77,4 +66,20 @@ def main [
         print (perf compare $totals.0 $totals.1)
     }
     if ($failures | is-not-empty) { exit 1 }
+}
+
+export def check [dir: path, compare: path] {
+    let flake = $"path:($dir)#checks.x86_64-linux"
+    let checks = nix eval --json $flake --apply 'checks: builtins.filter (name: builtins.substring 0 5 name == "test-") (builtins.attrNames checks)' | complete
+    if $checks.exit_code != 0 {
+        error make {msg: $"evaluating the checks of ($dir) failed:\n($checks.stderr)"}
+    }
+    let names = $checks.stdout | from json
+    let build = build ($names | append release-outputs | each {|check| $"($flake).($check)" }) --logs
+    let failed = $build.failed.drv | str replace --regex `^test-(.*)$` `$1` | uniq | sort
+    let tests = $build.log | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
+    let members = $names | str replace --regex "^test-" ""
+    let units = units compare $"path:($dir)" $compare --members $members
+    let failed = if $units.ok { $failed } else { $failed | append units }
+    {ok: ($build.ok and $units.ok) report: $units.report failed: ($failed | str join " ") tests: ($tests | str join ", ")}
 }

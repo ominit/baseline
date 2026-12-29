@@ -1,0 +1,77 @@
+{
+  inputs,
+  pkgs,
+  baseline,
+}: let
+  inherit (pkgs) lib;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../flake.nix
+      ../flake.lock
+      ../nix
+      ../modules
+      ../Cargo.toml
+      ../Cargo.lock
+      ../rust-toolchain.toml
+      ../crates/baseline-build
+      ../crates/baseline-lock
+    ];
+  };
+  scripts = lib.fileset.toSource {
+    root = ../scripts;
+    fileset = lib.fileset.unions [
+      ../scripts/integration.nu
+      ../scripts/project.nu
+      ../scripts/build.nu
+      ../scripts/build-stats.nu
+      ../scripts/perf.nu
+      ../scripts/units.nu
+      ../scripts/units.nix
+      ../scripts/test-feature-sets.nu
+      ../scripts/test-generated.nu
+    ];
+  };
+  seed = lib.fromHexString (builtins.substring 0 7 (builtins.hashFile "sha256" ../flake.lock));
+  integration = mode:
+    pkgs.runCommand "integration-${mode}" {
+      requiredSystemFeatures = ["recursive-nix"];
+      nativeBuildInputs = [pkgs.nix.nix-cli pkgs.nushell baseline.rust.toolchain];
+      sources = builtins.attrValues (removeAttrs inputs ["self"]);
+      NIX_CONFIG = ''
+        experimental-features = nix-command flakes recursive-nix ca-derivations dynamic-derivations
+        allow-import-from-derivation = false
+      '';
+    } ''
+      export HOME="$TMPDIR"
+      nu -n ${scripts}/integration.nu ${src} \
+        ${baseline.crates.baseline-gen}/bin \
+        ${baseline.crates.baseline-compare}/bin/baseline-compare \
+        ${toString seed} ${lib.optionalString (mode == "dynamic") "--dynamic"}
+      touch "$out"
+    '';
+in {
+  cli =
+    pkgs.runCommand "test-baseline-cli" {
+      nativeBuildInputs = [pkgs.nushell] ++ baseline.devShell.packages;
+      src = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions [
+          ../modules/rust/lib/cli.nu
+          ../modules/rust/lib/fuzz.nu
+          ../scripts/test-fuzz-failures.nu
+        ];
+      };
+    } ''
+      export HOME="$TMPDIR"
+      baseline help > help
+      grep -F 'baseline perf --against' help
+      grep -F 'baseline fuzz --schedules' help
+      baseline help perf | grep -F 'baseline perf --against'
+      baseline help fuzz | grep -F 'baseline fuzz --schedules'
+      nu -n "$src/scripts/test-fuzz-failures.nu"
+      touch "$out"
+    '';
+  integration-locked = integration "locked";
+  integration-dynamic = integration "dynamic";
+}

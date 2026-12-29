@@ -4,11 +4,10 @@ use std/assert
 use project.nu
 use units.nu
 
-const toolchain = path self ../rust-toolchain.toml
 const check = ".#checks.x86_64-linux.test-example"
 
-def fixture [baseline: path, --dynamic] {
-    cp $toolchain rust-toolchain.toml
+export def fixture [baseline: path, --dynamic] {
+    cp ($baseline | path join rust-toolchain.toml) rust-toolchain.toml
     '{
   outputs = inputs:
     inputs.baseline.lib.mkFlake {inherit inputs;} {
@@ -58,6 +57,8 @@ fn config() {
     assert_eq!(std::env::var("PROBE").unwrap(), "ok");
     assert_eq!(helper::fast(), cfg!(feature = "a"));
     std::fs::File::create_new("scratch").unwrap();
+    let id = format!("run-{}-{}", cfg!(feature = "a"), cfg!(feature = "b.c"));
+    std::fs::File::create_new(std::env::temp_dir().join(id)).unwrap();
 }
 ' | save example/src/lib.rs
     mkdir example/tests
@@ -77,7 +78,7 @@ def paths [] {
     }' | from json
 }
 
-def test [tmp: path, compare: path, --dynamic] {
+export def test [tmp: path, compare: path, --dynamic, --check-logs] {
     let original = paths
     let flake = open --raw flake.nix
     let configure = {|sets|
@@ -97,9 +98,11 @@ def test [tmp: path, compare: path, --dynamic] {
     assert equal ($original | reject test) ($updated | reject test)
     assert ($original.test != $updated.test)
     nix build --no-link $check .#checks.x86_64-linux.test-helper
-    let log = nix log $check
-    assert equal ($log | lines | where $it =~ 'test config \.\.\. ok' | length) 4
-    assert equal ($log | lines | where $it =~ 'test both \.\.\. ok' | length) 1
+    if $check_logs {
+        let log = nix log $check
+        assert equal ($log | lines | where $it =~ 'test config \.\.\. ok' | length) 4
+        assert equal ($log | lines | where $it =~ 'test both \.\.\. ok' | length) 1
+    }
     let project = $"path:($env.PWD)"
     let commands = units compare $project $compare
     assert $commands.ok $commands.report
@@ -110,9 +113,14 @@ def test [tmp: path, compare: path, --dynamic] {
     assert equal $report."example:a"."helper lib" $report."example:a,b.c"."helper lib"
 
     '#[test] fn broken() { panic!("gated test ran"); }' | save -f example/tests/gated.rs
-    let failed = nix build --no-link $check -L | complete
-    assert ($failed.exit_code != 0 and ($failed.stderr | str contains 'gated test ran')) $failed.stderr
+    let changed = units rebuilds $project ($tmp | path join changed)
+    assert equal $changed.test."helper lib test" $report.test."helper lib test"
+    assert ($changed."example:a,b.c"."example test:gated test" != $report."example:a,b.c"."example test:gated test")
     nix build --no-link .#checks.x86_64-linux.test-helper
+    if $check_logs {
+        let failed = nix build --no-link $check -L | complete
+        assert ($failed.exit_code != 0 and ($failed.stderr | str contains 'gated test ran')) $failed.stderr
+    }
 }
 
 def main [--dynamic] {
@@ -126,7 +134,7 @@ def main [--dynamic] {
             cd ($tmp | path join workspace)
             $env.NIX_CONFIG = ($env.NIX_CONFIG? | default '') + "\nallow-import-from-derivation = false"
             fixture $baseline --dynamic=$dynamic
-            test $tmp ($root | path join target release baseline-compare) --dynamic=$dynamic
+            test $tmp ($root | path join target release baseline-compare) --dynamic=$dynamic --check-logs
         }
     } finally {
         rm -rf $tmp
