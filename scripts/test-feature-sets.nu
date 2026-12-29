@@ -4,6 +4,7 @@ use std/assert
 use project.nu
 use units.nu
 
+const units_file = path self units.nix
 const check = ".#checks.x86_64-linux.test-example"
 
 export def fixture [baseline: path, --dynamic] {
@@ -27,11 +28,14 @@ export def fixture [baseline: path, --dynamic] {
     if $dynamic { project enable-dynamic }
     nix flake lock $"path:($env.PWD)" --output-lock-file flake.lock
 
-    {workspace: {members: [example helper], resolver: "3"}} | save Cargo.toml
-    for name in [example helper] {
+    let members = [example helper test-support other]
+    {workspace: {members: $members, resolver: "3"}} | save Cargo.toml
+    for name in $members {
         mkdir $"($name)/src"
         {package: {name: $name, version: "0.1.0", edition: "2024"}} | save $"($name)/Cargo.toml"
     }
+    'pub fn check() {}' | save test-support/src/lib.rs
+    'pub fn unrelated() {}' | save other/src/lib.rs
     '[features]
 fast = []
 ' | save -a helper/Cargo.toml
@@ -40,6 +44,9 @@ fast = []
 ' | save helper/src/lib.rs
     '[dependencies]
 helper = { path = "../helper" }
+
+[dev-dependencies]
+probe = { package = "test-support", path = "../test-support" }
 
 [features]
 default = ["base"]
@@ -53,6 +60,7 @@ required-features = ["a", "b.c"]
 ' | save -a example/Cargo.toml
     '#[test]
 fn config() {
+    probe::check();
     assert!(cfg!(feature = "base"));
     assert_eq!(std::env::var("PROBE").unwrap(), "ok");
     assert_eq!(helper::fast(), cfg!(feature = "a"));
@@ -76,6 +84,21 @@ def paths [] {
       fuzz = flake.devShells.x86_64-linux.default.baseline.fuzz.drvPath;
       test = checks.test-example.drvPath;
     }' | from json
+}
+
+def feature-graph [project: string] {
+    let args = [--impure --file $units_file --argstr project $project]
+    let plan = nix build --no-link --print-out-paths ...$args '"example:a".plan' | str trim | open --raw $in | from json
+    assert equal ($plan | columns | sort) [dirs "example:a" profiles]
+    let graphs = {|| nix eval --json ...$args rebuilds.units | from json | reject release test }
+    let original = do $graphs
+    "\n" | save -a other/src/lib.rs
+    assert equal (do $graphs) $original
+    "\n" | save -a test-support/src/lib.rs
+    let changed = do $graphs
+    for profile in ($original | columns) {
+        assert (($changed | get $profile) != ($original | get $profile)) $profile
+    }
 }
 
 export def test [tmp: path, compare: path, --dynamic, --check-logs] {
@@ -104,6 +127,7 @@ export def test [tmp: path, compare: path, --dynamic, --check-logs] {
         assert equal ($log | lines | where $it =~ 'test both \.\.\. ok' | length) 1
     }
     let project = $"path:($env.PWD)"
+    if $dynamic { feature-graph $project }
     let commands = units compare $project $compare
     assert $commands.ok $commands.report
     let report = units rebuilds $project ($tmp | path join report)

@@ -56,7 +56,7 @@
   inherit (import ./member-source.nix {
     inherit lib root locked;
     localPaths = paths;
-  }) memberSources scriptSources;
+  }) memberSources featureSources scriptSources;
   drvFile = name: args: command:
     pkgs.runCommand "${name}.drv" (args
       // {
@@ -91,7 +91,11 @@
     pathsDrv = generateDrv "baseline-${profile}-doctest-paths" inputs dependencies (scriptSources doctestScripts) {collectPaths = true;};
     graph = generate "graph" ({
         inherit dependencies;
-        localSources = planningInput sources;
+        localSources = planningInput (
+          if featurePlans ? ${profile}
+          then lib.getAttrs (featureSources featurePlans.${profile}.name) sources
+          else sources
+        );
       }
       // lib.optionalAttrs (withPaths && doctestScripts != []) {
         doctestPaths = builtins.outputOf pathsDrv.outPath "out";

@@ -352,12 +352,15 @@ fn feature_graph(cargo: &Cargo, metadata: &Value, set: &str) -> io::Result<Value
     )
 }
 
-pub fn plan(
-    root: &Path,
-    sources: Option<&Sources>,
-    perf: &[String],
-    feature_sets: &[String],
-) -> io::Result<Value> {
+pub enum Graphs<'a> {
+    Workspace {
+        perf: &'a [String],
+        features: &'a [String],
+    },
+    Features(&'a [String]),
+}
+
+pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io::Result<Value> {
     let host = host(root)?;
     if host != HOST {
         return Err(invalid(format!(
@@ -373,28 +376,33 @@ pub fn plan(
             None
         },
     };
-    let (metadata, graphs) = thread::scope(|scope| {
-        let graphs = GRAPHS.map(|(name, args)| {
-            let graph = scope.spawn(move || unit_graph(cargo, args));
-            (name, graph)
-        });
-        let metadata = cargo.json(
+    let metadata = || {
+        cargo.json(
             &["metadata", "--format-version", "1", "--all-features"],
             &[],
-        );
-        let graphs = graphs.map(|(name, graph)| (name, graph.join().expect("no panic")));
-        (metadata, graphs)
-    });
-    let metadata = metadata?;
-    let mut graphs = graphs
-        .into_iter()
-        .map(|(name, graph)| Ok((name, graph?)))
-        .collect::<io::Result<Vec<_>>>()?;
-    if let Some(graph) = perf_graph(cargo, &metadata, perf)? {
-        graphs.push((PERF, graph));
-    }
-    for set in feature_sets {
-        graphs.push((set, feature_graph(cargo, &metadata, set)?));
+        )
+    };
+    let mut graphs = Vec::new();
+    let (metadata, features) = match selection {
+        Graphs::Workspace { perf, features } => {
+            let metadata = thread::scope(|scope| -> io::Result<Value> {
+                let jobs =
+                    GRAPHS.map(|(name, args)| (name, scope.spawn(move || unit_graph(cargo, args))));
+                let metadata = metadata()?;
+                for (name, job) in jobs {
+                    graphs.push((name, job.join().expect("no panic")?));
+                }
+                Ok(metadata)
+            })?;
+            if let Some(graph) = perf_graph(cargo, &metadata, perf)? {
+                graphs.push((PERF, graph));
+            }
+            (metadata, features)
+        }
+        Graphs::Features(features) => (metadata()?, features),
+    };
+    for set in features {
+        graphs.push((set.as_str(), feature_graph(cargo, &metadata, set)?));
     }
     let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
@@ -452,7 +460,14 @@ pub fn update(
         Err(error) => return Err(error),
     };
 
-    let mut data = plan(workspace, sources, perf, feature_sets)?;
+    let mut data = plan(
+        workspace,
+        sources,
+        Graphs::Workspace {
+            perf,
+            features: feature_sets,
+        },
+    )?;
     if let Some((_, inputs)) = snapshot {
         data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;
     }

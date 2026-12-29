@@ -105,7 +105,7 @@
 
   packageKeys = profile: map packageOf (builtins.attrNames data.${profile}.units);
   featureProfiles = builtins.filter (lib.hasInfix ":") (builtins.attrNames data);
-  profiles = ["release" "test"] ++ lib.optional (data ? perf) "perf" ++ featureProfiles;
+  profiles = (builtins.filter (name: data ? ${name}) ["release" "test" "perf"]) ++ featureProfiles;
   sources = lib.genAttrs (lib.concatMap packageKeys profiles) source;
   stores = (lib.mapAttrs (_: value: value.store) sources) // cached.stores or {};
 

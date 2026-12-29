@@ -34,6 +34,9 @@ struct Args {
     #[arg(long, value_name = "CRATE:FEATURE,...")]
     feature_set: Vec<String>,
 
+    #[arg(long, requires_all = ["plan", "feature_set"], conflicts_with = "perf")]
+    features_only: bool,
+
     /// Prints the directory of a package in a git checkout.
     #[arg(long, num_args = 2, value_names = ["NAME", "CHECKOUT"], conflicts_with_all = ["files", "plan"])]
     find_package: Option<Vec<String>>,
@@ -54,14 +57,17 @@ fn main() -> io::Result<()> {
         .map(lock::Sources::read)
         .transpose()?;
     if args.plan {
+        let graphs = if args.features_only {
+            lock::Graphs::Features(&args.feature_set)
+        } else {
+            lock::Graphs::Workspace {
+                perf: &args.perf,
+                features: &args.feature_set,
+            }
+        };
         println!(
             "{}",
-            lock::plan(
-                &std::env::current_dir()?,
-                sources.as_ref(),
-                &args.perf,
-                &args.feature_set
-            )?
+            lock::plan(&std::env::current_dir()?, sources.as_ref(), graphs)?
         );
         return Ok(());
     }

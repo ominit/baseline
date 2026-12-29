@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use baseline_lock::lock::{Sources, plan};
+use baseline_lock::lock::{Graphs, Sources, plan};
 use serde_json::json;
 
 const PACKAGES: usize = 60;
@@ -84,7 +84,17 @@ fn plan_workspace_with_git_packages() {
     workspace(&root);
     let sources = Sources::read(&root).expect("sources");
     let app = root.join("app");
-    let planned = baseline_perf::section(|| plan(&app, Some(&sources), &[], &[])).expect("a plan");
+    let planned = baseline_perf::section(|| {
+        plan(
+            &app,
+            Some(&sources),
+            Graphs::Workspace {
+                perf: &[],
+                features: &[],
+            },
+        )
+    })
+    .expect("a plan");
     assert_eq!(
         planned["dirs"].as_object().expect("dirs").len(),
         PACKAGES + 1

@@ -18,5 +18,6 @@ pkgs.runCommand "baseline-plan.json" {
   ${lib.getExe planner} --plan ${lib.cli.toCommandLineShellGNU {} {
     inherit perf;
     feature-set = featureSets;
+    features-only = featureSets != [];
   }} > "$out"
 ''
