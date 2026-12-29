@@ -38,10 +38,18 @@ fn rustc(args: &[&str], config_env: &BTreeMap<String, String>) -> io::Result<Str
     String::from_utf8(output.stdout).map_err(|error| invalid(format!("rustc printed {error}")))
 }
 
-fn cfgs(rustflags: &[String], config_env: &BTreeMap<String, String>) -> io::Result<String> {
-    let mut args = vec!["--print", "cfg"];
-    args.extend(rustflags.iter().map(String::as_str));
-    rustc(&args, config_env)
+fn target_cfgs(
+    config: &Config,
+    triple: &str,
+    print_cfgs: impl Fn(&[String]) -> io::Result<String>,
+) -> io::Result<(Vec<String>, String)> {
+    let initial = config.rustflags(triple, None)?;
+    let mut cfgs = print_cfgs(&initial)?;
+    let rustflags = config.rustflags(triple, Some(&parse_cfgs(&cfgs)?))?;
+    if rustflags != initial {
+        cfgs = print_cfgs(&rustflags)?;
+    }
+    Ok((rustflags, cfgs))
 }
 
 fn parse_cfgs(printed: &str) -> io::Result<Vec<Cfg>> {
@@ -71,13 +79,11 @@ pub fn describe(config: &Config) -> io::Result<Value> {
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .ok_or_else(|| invalid("rustc -vV printed no host".to_owned()))?;
-    let base = cfgs(&[], &env)?;
-    let rustflags = config.rustflags(triple, &parse_cfgs(&base)?)?;
-    let cfgs = if rustflags.is_empty() {
-        base
-    } else {
-        cfgs(&rustflags, &env)?
-    };
+    let (rustflags, cfgs) = target_cfgs(config, triple, |flags| {
+        let mut args = vec!["--print", "cfg"];
+        args.extend(flags.iter().map(String::as_str));
+        rustc(&args, &env)
+    })?;
     let target_libdir = rustc(&["--print", "target-libdir"], &env)?;
     Ok(json!({
         "triple": triple,

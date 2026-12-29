@@ -26,13 +26,13 @@ fn target_rustflags_replace_build_rustflags() {
     )
     .expect("a config");
     assert_eq!(
-        config.rustflags(TRIPLE, &unix()).expect("flags"),
+        config.rustflags(TRIPLE, Some(&unix())).expect("flags"),
         ["-C", "target-cpu=native"]
     );
 
     let config = config_with_target();
     assert_eq!(
-        config.rustflags(TRIPLE, &unix()).expect("flags"),
+        config.rustflags(TRIPLE, Some(&unix())).expect("flags"),
         ["--cfg", "triple", "--cfg", "unix"]
     );
 }
@@ -61,7 +61,12 @@ fn settings_baseline_can_not_apply_are_an_error() {
 #[test]
 fn an_empty_config_has_no_flags() {
     let config = config("").expect("a config");
-    assert!(config.rustflags(TRIPLE, &unix()).expect("flags").is_empty());
+    assert!(
+        config
+            .rustflags(TRIPLE, Some(&unix()))
+            .expect("flags")
+            .is_empty()
+    );
 }
 
 #[test]

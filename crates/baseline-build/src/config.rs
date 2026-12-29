@@ -149,7 +149,7 @@ impl Config {
 
     /// The flags cargo adds to every rustc command for `triple`, whose cfgs are `cfgs`: those
     /// of the `[target]` tables that apply, or else `build.rustflags`.
-    pub fn rustflags(&self, triple: &str, cfgs: &[Cfg]) -> io::Result<Vec<String>> {
+    pub fn rustflags(&self, triple: &str, cfgs: Option<&[Cfg]>) -> io::Result<Vec<String>> {
         let mut found = None;
         if let Some(targets) = self.table.get("target").and_then(Value::as_table) {
             if let Some(value) = targets
@@ -159,7 +159,8 @@ impl Config {
                 found.get_or_insert_with(Vec::new).extend(flags(value)?);
             }
             for (key, target) in targets {
-                if key.starts_with("cfg(")
+                if let Some(cfgs) = cfgs
+                    && key.starts_with("cfg(")
                     && cfg::matches(key, cfgs)?
                     && let Some(value) = target.get("rustflags")
                 {
