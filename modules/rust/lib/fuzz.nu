@@ -81,22 +81,19 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         if $result.exit_code == 0 { continue }
 
         let failure = $report.schedules | where { $in.violations | is-not-empty } | first
-        let root = $failure.dir | path join baseline-rewind
-        try {
-            nix-store --add-root $root --realise $package out> /dev/null
-        } catch {
-            print -e $"warning: ($name): could not create GC root ($root). Replay before Nix garbage collection removes ($package)."
-        }
+        add-root $name $failure.dir $package
         try {
             ^$rewind log $failure.id | print --raw --no-newline
         } catch {
             print -e $"warning: ($name): could not read log for ($failure.id)"
         }
         for violation in $failure.violations {
-            let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
-            print -e $"($name), schedule ($failure.schedule)($step): ($violation.property): ($violation.why)"
+            print-violation $"($name), schedule ($failure.schedule)" $violation
         }
         print -e $"Replay ($name): ($rewind) replay ($failure.id)"
+        if $report.narrowed != null {
+            print-narrowed $name $failure $report.narrowed $package $rewind
+        }
         $failed = ($failed | append $name)
     }
     if ($failed | is-not-empty) {
@@ -104,4 +101,37 @@ def fuzz [tmp: path, schedules: int, crate: oneof<string, nothing>]: nothing -> 
         return 1
     }
     0
+}
+
+def add-root [name: string, dir: path, package: path] {
+    let root = $dir | path join baseline-rewind
+    try {
+        nix-store --add-root $root --realise $package out> /dev/null
+    } catch {
+        print -e $"warning: ($name): could not create GC root ($root). Replay before Nix garbage collection removes ($package)."
+    }
+}
+
+def print-violation [subject: string, violation: record] {
+    let step = if $violation.step == null { "" } else { $", step ($violation.step)" }
+    print -e $"($subject)($step): ($violation.property): ($violation.why)"
+}
+
+def print-narrowed [name: string, failure: record, narrowed: record, package: path, rewind: path] {
+    let schedule_0_failed = $failure.schedule == 0
+    let recording = if $schedule_0_failed { $narrowed.passing } else { $narrowed.failing }
+    let verb = if $schedule_0_failed { "passes" } else { "fails" }
+    let last = $narrowed.until - 1
+    let steps = if $narrowed.from == $last { $"step ($last) is" } else { $"steps ($narrowed.from)-($last) are" }
+    print -e $"($name), schedule ($narrowed.schedule) ($verb) when only ($steps) perturbed. Step ($narrowed.deciding_step) decides it."
+    if $recording.id == $failure.id { return }
+    add-root $name $recording.dir $package
+    if $schedule_0_failed {
+        print -e $"Replay ($name), narrowed passing run: ($rewind) replay ($recording.id)"
+        return
+    }
+    for violation in $narrowed.violations {
+        print-violation $"($name), schedule ($narrowed.schedule) narrowed" $violation
+    }
+    print -e $"Replay ($name), narrowed failing run: ($rewind) replay ($recording.id)"
 }
