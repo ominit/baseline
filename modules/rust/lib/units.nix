@@ -203,9 +203,10 @@
       own = key: packageOf key == package;
       targets = reachable (key: builtins.filter own (deps key)) roots;
       matching = pattern: builtins.filter (key: builtins.match pattern (lib.removePrefix "${package} " key) != null);
-      normal = matching "(lib( host)?|bin:.*)" targets;
-      expected = matching "(lib( host| doctest)?|bin:.*)" roots;
-      missingLib = matching "lib( test| doctest)?" roots != [] && matching "lib( host)?" normal == [];
+      library = "lib( host| abort)?";
+      normal = matching "(${library}|bin:.*)" targets;
+      expected = matching "(${library}|lib doctest|bin:.*)" roots;
+      missingLib = matching "lib( test| doctest)?" roots != [] && matching library normal == [];
       complete = !missingLib && builtins.length normal == builtins.length expected;
       group = selected: let
         direct = builtins.filter (key: !own key) (lib.unique (lib.concatMap deps selected));

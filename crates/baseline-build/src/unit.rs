@@ -139,7 +139,7 @@ impl Unit {
                 "run" => mode = Mode::Run,
                 "test" => mode = Mode::Test,
                 "doctest" => mode = Mode::Doctest,
-                "host" => {}
+                "host" | "abort" => {}
                 _ => return Err(invalid(format!("{key} isn't the key of a unit"))),
             }
         }

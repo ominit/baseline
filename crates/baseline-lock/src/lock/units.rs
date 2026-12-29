@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -132,6 +132,29 @@ fn key(unit: &Value, host: bool, packages: &HashMap<String, Package>) -> io::Res
         "{} {name}{mode}{host}",
         package(unit, packages)?.key
     ))
+}
+
+fn distinguish_panic_variants(units: &[Value], keys: &mut [String]) {
+    let mut unwind = HashSet::new();
+    let mut abort = Vec::new();
+    for (unit, key) in units.iter().zip(keys) {
+        if !key.ends_with(" lib") {
+            continue;
+        }
+        if matches!(
+            unit["profile"]["panic"].as_str(),
+            Some("abort" | "immediate-abort")
+        ) {
+            abort.push(key);
+        } else {
+            unwind.insert(key.as_str());
+        }
+    }
+    for key in abort {
+        if unwind.contains(key.as_str()) {
+            key.push_str(" abort");
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -411,11 +434,12 @@ pub fn graph(
         .collect::<io::Result<Vec<_>>>()?;
     let ltos = ltos(units, &roots)?;
     let host = host_units(units)?;
-    let keys = units
+    let mut keys = units
         .iter()
         .enumerate()
         .map(|(index, unit)| key(unit, host.contains(&index), packages))
         .collect::<io::Result<Vec<_>>>()?;
+    distinguish_panic_variants(units, &mut keys);
 
     let mut entries = Map::new();
     for ((unit, key), lto) in units.iter().zip(&keys).zip(ltos) {
