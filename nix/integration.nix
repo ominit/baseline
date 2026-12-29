@@ -53,7 +53,7 @@
 in {
   cli =
     pkgs.runCommand "test-baseline-cli" {
-      nativeBuildInputs = [pkgs.nushell] ++ baseline.devShell.packages;
+      nativeBuildInputs = [pkgs.nushell] ++ lib.filter (package: lib.getName package == "baseline") baseline.devShell.packages;
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
