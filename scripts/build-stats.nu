@@ -31,7 +31,8 @@ export def critical-path [graph: table, times: record]: nothing -> duration {
         let node = $nodes | get -o $drv
         if $node == null { return $finish }
         let start = $node.inputs | each {|input| $finish | get -o $input } | append 0sec | math max
-        $finish | insert $drv ($start + ($times | get $node.rebuild))
+        let time = if $node.rebuild == null { 0sec } else { $times | get $node.rebuild }
+        $finish | insert $drv ($start + $time)
     }
     $finish | values | math max
 }

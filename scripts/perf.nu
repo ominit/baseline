@@ -40,7 +40,10 @@ def closure [flake: string, system: string, link: path] {
         let reachable = ^nix-store --query --requisites ...$outputs | lines
         $graph.bundles | transpose wrapper drv | where wrapper in $reachable | transpose -rd
     }
-    let drvs = $outputs | append $units | append ($bundles | values) | uniq
+    derivations ($outputs | append $units | append ($bundles | values) | uniq) $bundles
+}
+
+export def derivations [drvs: list<string>, bundles: record]: nothing -> table {
     ^nix derivation show --recursive ...$drvs | from json | get derivations | transpose drv info
     | where {|row|
         let outputs = $row.info.outputs | values
@@ -75,16 +78,17 @@ def warm [changed: table] {
     $valid
 }
 
-def resolved-drvs [outputs: table] {
-    if ($outputs | is-empty) { return {} }
-    let trace = nix store build-trace info --offline --json ...($outputs.drvPath | each { $in + "^*" }) | complete
-    if $trace.exit_code != 0 { error make {msg: $trace.stderr} }
-    let by_output = $trace.stdout | from json | where { $in.key? != null }
-        | each {|row| [(store-path $row.value.outPath) (store-path $row.key.drvPath)] } | into record
-    $outputs | each {|row|
-        let path = $row.outputs.out? | default ($row.outputs | values | first)
-        [$row.drvPath ($by_output | get $path)]
-    } | into record
+def resolved-drvs [drvs: list<string>]: nothing -> record {
+    if ($drvs | is-empty) { return {} }
+    let build = ^nix build --offline --option allow-import-from-derivation false --no-link --log-format internal-json ...($drvs | each { $in + "^*" }) | complete
+    if $build.exit_code != 0 { error make {msg: $build.stderr} }
+    let resolved = $build.stderr | lines | where { $in starts-with '@nix ' }
+        | each { str substring 5.. | from json } | where action == start and type == 111 | get fields | into record
+    let missing = $drvs | where { $in not-in $resolved }
+    if ($missing | is-not-empty) {
+        error make {msg: $"Nix did not report a resolved derivation for ($missing.0)."}
+    }
+    $resolved
 }
 
 def project-built [drvs: table] {
@@ -98,9 +102,31 @@ def project-built [drvs: table] {
     let changed = matching $drvs drv $upstream --invert
     if ($changed | is-empty) { return [] }
     let outputs = warm $changed
-    let deferred = $changed | where path == null | get drv
-    let resolved = resolved-drvs ($outputs | where drvPath in $deferred)
+    let deferred = $changed | where { $in.path == null and ($in.inputs | is-not-empty) } | get drv
+    let resolved = resolved-drvs ($outputs.drvPath | where { $in in $deferred })
     $changed | where drv in $outputs.drvPath | select drv inputs | insert rebuild {|row| $resolved | get -o $row.drv | default $row.drv }
+}
+
+export def incremental [closures: list<any>]: nothing -> list<any> {
+    let built = [0 1] | each {|i|
+        let other = $closures | get (1 - $i)
+        let changed = matching ($closures | get $i) drv $other.drv --invert
+        project-built (matching $changed path ($other.path | compact) --invert)
+    }
+    [0 1] | each {|i|
+        let reused = $built | get (1 - $i) | get -o rebuild
+        $built | get $i | each {|row| if $row.rebuild in $reused { $row | update rebuild null } else { $row } }
+    }
+}
+
+export def rebuild-targets [graph: list<any>]: nothing -> list<string> {
+    $graph | get -o rebuild | compact | uniq
+}
+
+export def build-sample [graph: list<any>]: nothing -> record {
+    let result = build-stats measure (rebuild-targets $graph | each { $in + "^*" }) --rebuild
+    $result.stats | insert build ($result.times | values | append 0sec | math sum)
+    | insert "critical path" (build-stats critical-path $graph $result.times)
 }
 
 export def eval-stats [flake: string, system: string]: nothing -> record {
@@ -142,8 +168,7 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
     let graphs = if $builds {
         let tmp = mktemp -d
         try {
-            let closures = [0 1] | each {|i| closure ($flakes | get $i) $system ($tmp | path join ($i | into string)) }
-            [0 1] | each {|i| project-built (matching ($closures | get $i) drv ($closures | get (1 - $i) | get drv) --invert) }
+            incremental ([0 1] | each {|i| closure ($flakes | get $i) $system ($tmp | path join ($i | into string)) })
         } finally {
             rm -rf $tmp
         }
@@ -154,20 +179,13 @@ export def measure [flakes: list<string>, system: string, runs: int, --builds]: 
         [0 1] | each {|index|
             let graph = $graphs | get $index
             let sample = eval-stats ($flakes | get $index) $system | insert index $index
-            if $builds {
-                let targets = $graph | get -o rebuild | default [] | uniq | each { $in + "^*" }
-                let result = build-stats measure $targets --rebuild
-                $sample | merge $result.stats | insert build ($result.times | values | append 0sec | math sum)
-                | insert "critical path" (build-stats critical-path $graph $result.times)
-            } else {
-                $sample
-            }
+            if $builds { $sample | merge (build-sample $graph) } else { $sample }
         }
     } | flatten
     [0 1] | each {|index|
         let mine = $samples | where index == $index | reject index
         let medians = medians $mine
-        if $builds { {"changed derivations": ($graphs | get $index | length)} | merge $medians } else { $medians }
+        if $builds { {"changed derivations": (rebuild-targets ($graphs | get $index) | length)} | merge $medians } else { $medians }
     }
 }
 
