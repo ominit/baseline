@@ -53,6 +53,21 @@ in
         then paths log.byKey
         else log.graph.drvPath) (removeAttrs unitLogs ["cargo"]);
     };
+    report =
+      rebuilds
+      // {
+        testChecks =
+          builtins.mapAttrs (name: bundle: let
+            settings = config.baseline.rust.tests.${name} or {};
+          in {
+            check = checks."test-${name}".drvPath;
+            wrapper = bundle.drvPath;
+            env = builtins.mapAttrs (_: builtins.hashString "sha256") (settings.env or {});
+            inputs = map toString (settings.inputs or []);
+            vm = settings.vm or false;
+          })
+          bundles;
+      };
     benchmark =
       rebuilds
       // {

@@ -5,11 +5,20 @@ use rebuilds/store.nu
 use rebuilds/explain.nu
 
 def changes [before: record, after: record] {
-    [release test perf checks] | each {|group|
+    [release test perf checks "test checks"] | each {|group|
         let a = $before | get -o $group | default {}
         let b = $after | get -o $group | default {}
         explain changed $a $b | each {|key|
-            {group: $group key: $key before: ($a | get -o $key) after: ($b | get -o $key)}
+            let old = $a | get -o $key
+            let new = $b | get -o $key
+            if $group == "test checks" {
+                let reasons = explain test-check $old $new
+                if ($reasons | is-not-empty) {
+                    {group: $group key: $key before: $old.check? after: $new.check? reasons: $reasons}
+                }
+            } else {
+                {group: $group key: $key before: $old after: $new}
+            }
         }
     } | flatten
 }

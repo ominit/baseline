@@ -9,7 +9,7 @@ export def checks [dir: path]: nothing -> record {
 }
 
 export def rebuilds [project: string, link: path, --bundles]: nothing -> record {
-    let attr = if $bundles { "benchmark" } else { "rebuilds" }
+    let attr = if $bundles { "benchmark" } else { "report" }
     let report = nix eval --option allow-import-from-derivation false --json --impure --file $file --argstr project $project $attr | from json
     let graphs = if $report.usesLock {
         $report.units
@@ -20,7 +20,13 @@ export def rebuilds [project: string, link: path, --bundles]: nothing -> record 
         | reduce {|graph, all| $all | merge deep $graph }
     }
     let units = $graphs | reject -o packages tests | insert checks $report.checks
-    if not $bundles { return $units }
+    if not $bundles {
+        let checks = $report.testChecks | items {|name check|
+            let bundle = if $report.usesLock { $check.wrapper } else { $graphs.tests | get $name }
+            [$"test-($name)" ($check | insert bundle $bundle)]
+        } | into record
+        return ($units | insert "test checks" $checks)
+    }
     let paths = [packages tests] | each {|kind|
         $graphs | get -o $kind | default {} | transpose name drv | each {|row|
             [($report.wrappers | get $kind | get $row.name) $row.drv]

@@ -94,7 +94,22 @@ def check [old: record, new: record, drvs: record] {
     {reasons: $reasons src: $source parents: []}
 }
 
+export def test-check [old: oneof<record, nothing>, new: oneof<record, nothing>] {
+    if $old == null { return [added] }
+    if $new == null { return [removed] }
+    if $old.check == $new.check { return [] }
+    let keys = changed $old.env $new.env
+    let reasons = [
+        (if $old.bundle != $new.bundle { "test bundle changed" })
+        (if ($keys | is-not-empty) { $"test environment: ($keys | str join ', ')" })
+        (if $old.inputs != $new.inputs { "test inputs changed" })
+        (if $old.vm != $new.vm { if $new.vm { "test VM enabled" } else { "test VM disabled" } })
+    ] | compact
+    if ($reasons | is-empty) and $old.wrapper == $new.wrapper { ["test runner changed"] } else { $reasons }
+}
+
 def details [row: record, drvs: record] {
+    if $row.group == "test checks" { return {reasons: $row.reasons src: null parents: []} }
     if $row.before == null { return {reasons: [added] src: null parents: []} }
     if $row.after == null { return {reasons: [removed] src: null parents: []} }
     let old = $drvs | get $row.before

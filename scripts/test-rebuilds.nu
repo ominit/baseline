@@ -25,6 +25,25 @@ def test [--dynamic] {
     assert ((report) | str contains 'No unit or check derivations changed.')
     rm crates/crate-0003/notes
 
+    let flake = open --raw flake.nix
+    $flake | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.crate-0009.env.TEST_PROBE = "probe-value";' | save -f flake.nix
+    let env_report = report
+    assert ($env_report | str contains 'test checks: 1 of 10 changed')
+    assert ($env_report | str contains "test environment: TEST_PROBE\n    test-crate-0009")
+    assert (not ($env_report | str contains 'probe-value'))
+    assert (not ($env_report | str contains 'test: '))
+    assert (not ($env_report | str contains 'release: '))
+
+    $flake | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.crate-0009.inputs = [pkgs.git];
+            baseline.rust.tests.crate-0001.vm = true;' | save -f flake.nix
+    let runner = report
+    assert ($runner | str contains 'test checks: 2 of 10 changed')
+    assert ($runner | str contains "test inputs changed\n    test-crate-0009")
+    assert ($runner | str contains "test VM enabled\n    test-crate-0001")
+    $flake | save -f flake.nix
+
     let file = 'crates/crate-0003/tests/report.rs'
     let original = open --raw $file
     $"\nconst _: &str = \"(random uuid)\";\n" | save --append $file
@@ -35,6 +54,8 @@ def test [--dynamic] {
     assert ($edited | str contains 'dependent units: 6 in crate-0005, crate-0006, crate-0007, crate-0008')
     assert ($edited | str contains 'test: 18 of 44 changed')
     assert ($edited | str contains 'clippy, doc, treefmt')
+    assert ($edited | str contains 'test checks: 5 of 10 changed')
+    assert ($edited | str contains "test bundle changed\n    test-crate-0003, test-crate-0005, test-crate-0006, test-crate-0007, test-crate-0008")
     nix build --no-link .#crate-0003
     let built = report
     assert ($built | str contains $"release: 7 of 27 changed \(1 local, 6 ($pending)\)")
