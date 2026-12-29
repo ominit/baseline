@@ -26,6 +26,17 @@
       test.extraFeatureSets)
     configured));
   crates = validateNames "crates" (map (pkg: pkg.name) locked) (name: "Cargo.lock has no package named ${name}") rust.crates;
+  crateEnvs =
+    lib.mapAttrsToList (name: crate:
+      lib.mapAttrs (_: value: {inherit name value;}) crate.env)
+    crates;
+  sharedValue = key: entries: let
+    first = builtins.head entries;
+    conflict = lib.findFirst (entry: entry.value != first.value) null entries;
+  in
+    if conflict == null
+    then first.value
+    else throw "baseline: baseline.rust.crates has conflicting values for ${key} in ${first.name} and ${conflict.name}. The dev shell and Cargo checks need a single value.";
   patched = lib.findFirst (pkg: !(pkg ? source) && (crates.${pkg.name}.patch or "") != "") null locked;
 in
   if crates != {} && patched != null
@@ -34,6 +45,7 @@ in
     rust
     // {
       inherit featureSets;
+      sharedEnv = rust.env // lib.zipAttrsWith sharedValue crateEnvs;
       tests = builtins.seq featureSets (validateTests members rust.tests);
       perf = builtins.attrNames (validateTests names (lib.filterAttrs (_: test: test.perf) rust.tests));
     }

@@ -91,7 +91,7 @@
   in {
     buildInputs = lib.unique (settings.buildInputs ++ lib.concatMap (crate: crate.buildInputs) crates);
     nativeBuildInputs = lib.unique (settings.nativeBuildInputs ++ lib.concatMap (crate: crate.nativeBuildInputs) crates);
-    env = lib.foldl' (env: crate: env // crate.env) settings.env crates;
+    env = settings.sharedEnv;
   };
 
   mkCargoCheck = import ./lib/cargo-check.nix {

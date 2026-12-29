@@ -95,6 +95,16 @@ def invalid-settings [] {
         }
         do $reject 'rust.crates.missing.env.PROBE = "yes"' 'baseline.rust.crates.missing is set, but Cargo.lock' $checks
         do $reject 'rust.crates.crate-0000.patch = "true"' 'baseline.rust.crates.crate-0000.patch targets a local package' $checks
+        let conflict = 'rust.crates = {
+          crate-0000.env.PROBE = "first";
+          crate-0001.env.PROBE = "second";
+        }'
+        for target in [devShells.x86_64-linux.default checks.x86_64-linux.clippy checks.x86_64-linux.doc] {
+            do $reject $conflict 'conflicting values for PROBE in crate-0000 and crate-0001' [$".#($target).drvPath"]
+        }
+        let same = $conflict | str replace 'second' 'first'
+        $flake | str replace 'packages = crates;' $"packages = crates; baseline.($same);" | save -f flake.nix
+        assert ((nix develop -c printenv PROBE | str trim) == "first")
         let drv = [.#checks.x86_64-linux.test-crate-0001.drvPath]
         for key in [CARGO_MANIFEST_DIR CARGO_MANIFEST_PATH] {
             do $reject $"rust.tests.crate-0001.env.($key) = \"test\"" $"baseline.rust.tests.crate-0001.env.($key) is set by the test runner" $drv
