@@ -1,5 +1,19 @@
 const clear = 3.29
 
+export def medians [runs: list<record>, instructions: bool]: nothing -> string {
+    let counts = if null not-in $runs.instructions {
+        $"  instructions  ($runs.instructions | math median | math round | into string --group-digits)"
+    } else if $instructions {
+        print -e "perf couldn't count instructions on every run. Omitting instructions."
+    }
+    [
+        $"  wall time     (format-time ($runs.wall | math median))"
+        $"  CPU time      (format-time ($runs.cpu | math median))"
+        $counts
+        $"  memory        (format-memory ($runs.memory | math median))"
+    ] | compact | str join "\n"
+}
+
 export def report [name: string, samples: record, instructions: bool]: nothing -> string {
     let old = $samples.old
     let new = $samples.new

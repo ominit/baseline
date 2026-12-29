@@ -482,6 +482,9 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         rustc.args(["--cap-lints", "warn"]);
     }
     rustc.args(host.rustflags.iter().cloned());
+    if unit.entry["framePointers"] == true {
+        rustc.args(["-Cforce-frame-pointers=yes", "-Cstrip=none"]);
+    }
     if host.library_tests_allow_unused_pub && allows_unused_pub(&target, test) {
         rustc.arg("-Adead_code_pub_in_binary");
     }

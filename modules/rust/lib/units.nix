@@ -15,6 +15,7 @@
   patches,
   perf,
   dynamic ? false,
+  framePointers ? false,
   doctestPaths ? null,
   cached ? {},
 }: let
@@ -154,6 +155,7 @@
     makeUnit = key: entry: let
       package = packageOf key;
       attrs = crateTemplates.${nameOf package} or defaultTemplate;
+      instrument = framePointers && name == "perf" && !lib.hasSuffix " host" key && !lib.hasSuffix " build-script run" key && !lib.hasSuffix " doctest" key;
       contentAddressed =
         dynamic
         && name == "release"
@@ -171,7 +173,8 @@
           name = lib.strings.sanitizeDerivationName key;
           unit = builtins.toJSON (
             {
-              inherit key entry config;
+              inherit key config;
+              entry = entry // lib.optionalAttrs instrument {framePointers = true;};
               profile = data.profiles.${entry.profile};
               inherit (sources.${package}) dir root;
               primary = rootsByPackage ? ${package};

@@ -45,7 +45,7 @@ let
     builder = builtins.storePath (builtins.getEnv "baselineBuilder");
     config = restore params.config;
     patches = lib.mapAttrs (_: restore) params.patches;
-    inherit (params) perf;
+    inherit (params) perf framePointers;
     git.checkouts = lib.mapAttrs (_: restore) params.checkouts;
     data = lib.importJSON (builtins.getEnv "plan");
     locked = (lib.importTOML (builtins.getEnv "lockFile")).package;

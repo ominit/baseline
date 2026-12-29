@@ -19,6 +19,29 @@ fn steady() {
     spin(20_000_000);
 }
 
+#[inline(never)]
+fn introduced_work() {
+    for i in 0..black_box(40_000_000u64) {
+        black_box(i.wrapping_mul(103));
+    }
+}
+
+#[inline(never)]
+fn parent() {
+    spin(20_000_000);
+    black_box(1);
+}
+
+#[test]
+fn workload() {
+    section(|| {
+        parent();
+        if NEW {
+            introduced_work();
+        }
+    });
+}
+
 #[test]
 fn changing() {
     const BYTES: usize = if NEW { 10_000_000 } else { 40_000_000 };

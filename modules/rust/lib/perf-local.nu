@@ -1,38 +1,59 @@
 # List the working copy's performance tests by crate, target and test name.
 def "main perf list" [filter?: string] {
-    with-project perf {|tmp config| local-tests $tmp $config $filter null }
+    with-project perf {|tmp config| local-tests $tmp $config $filter list 1 }
 }
 
-# Sample a single release test's user-space CPU hotspots in the working copy.
-def "main perf profile" [
+# Measure a single release test in the working copy, without a Git comparison.
+def "main perf run" [
     test?: string # A full name from baseline perf list or a unique substring.
-    --runs: int = 1 # Record this many runs after the warmup.
+    --runs: int = 20 # Measurements after the warmup.
 ] {
     if $runs < 1 or ($test | is-empty) {
-        print -e "Usage: baseline perf profile TEST [--runs N]. Choose one test and a positive run count."
+        print -e "Usage: baseline perf run TEST [--runs N]. Choose one test and a positive run count."
         exit 2
     }
-    with-project perf {|tmp config| local-tests $tmp $config $test $runs }
+    with-project perf {|tmp config| local-tests $tmp $config $test run $runs }
 }
 
-def local-tests [tmp: path, config: record, filter: oneof<string, nothing>, repeats: oneof<int, nothing>]: nothing -> int {
+# Sample a release test's user-space CPU hotspots.
+def "main perf profile" [
+    test?: string # A full name from baseline perf list or a unique substring.
+    --runs: int = 1 # Record this many runs per side after the warmup.
+    --against: string # Compare with the same test in this Git revision.
+    --callers # Rebuild Rust dependencies with frame pointers and show caller paths.
+] {
+    if $runs < 1 or ($test | is-empty) {
+        print -e "Usage: baseline perf profile TEST [--runs N] [--against REV] [--callers]. Choose one test and a positive run count."
+        exit 2
+    }
+    let command = if $callers { "perf-callers" } else { "perf" }
+    with-project $command {|tmp config| local-tests $tmp $config $test profile $runs --against $against --callers=$callers }
+}
+
+def local-tests [
+    tmp: path, config: record, filter: oneof<string, nothing>, action: string, repeats: int
+    --against: oneof<string, nothing>
+    --callers
+]: nothing -> int {
     if ($config.crates | is-empty) {
         print -e "No performance test crates. Set baseline.rust.tests.NAME.perf = true; in perSystem."
         return 2
     }
+    let checks = if $against != null { revision-checks $config.git $against }
+    if $against != null and $checks == null { return 2 }
     let built = build-tests $tmp ($config.crates | values | get binaries)
     let matches = $config.crates | items {|name settings|
         let side = test-side $config $built $name $settings.binaries
         tests $tmp $side | each {|test|
             let id = $"($name)::($test.id)"
-            if $filter == null or $filter in $id { {id: $id test: $test side: $side} }
+            if $filter == null or $filter in $id { {id: $id crate: $name test: $test side: $side} }
         }
     } | flatten
     if ($matches | is-empty) {
         print -e "No matching performance tests."
         return 2
     }
-    if $repeats == null {
+    if $action == "list" {
         print ($matches.id | str join "\n")
         return 0
     }
@@ -42,29 +63,66 @@ def local-tests [tmp: path, config: record, filter: oneof<string, nothing>, repe
         return 2
     }
     let selected = if ($exact | is-empty) { $matches.0 } else { $exact.0 }
-    profile-test $tmp $selected $repeats
+    let count = if $repeats == 1 { "1 run" } else { $"($repeats) runs" }
+    if $action == "run" {
+        let events = available-events $config.timer
+        let results = sample $tmp [$selected] $repeats $events
+        if $results == null { return 1 }
+        print $"($selected.id) \(($results.scope), ($count), medians)"
+        print (medians $results.new ("instructions" in $events))
+        return 0
+    }
+
+    let cases = if $checks == null {
+        [$selected]
+    } else {
+        let old = previous-test $tmp $config $checks $selected $against $callers
+        if $old == null { return 2 }
+        if $old.side.binaries == $selected.side.binaries {
+            print $"($selected.id) unchanged: both build the same test binaries"
+            return 0
+        }
+        [$old $selected]
+    }
+    let results = sample $tmp $cases $repeats duration_time --profile --callers=$callers
+    if $results == null { return 1 }
+    let build = if $callers { ", frame pointers" } else { "" }
+    print $"($selected.id) \(($results.scope), ($count)($build))"
+    hotspots $results $against $callers
 }
 
-def profile-test [tmp: path, selected: record, repeats: int]: nothing -> int {
-    let side = $selected.side
-    let test = $selected.test
-    let warmup = measure $tmp $side $test duration_time sections
-    if $warmup == null { return 1 }
-    let scope = if $warmup.duration_time == "0" { "whole" } else { "sections" }
-    let label = if $scope == "whole" { "whole test" } else { "sections" }
-    let count = if $repeats == 1 { "1 run" } else { $"($repeats) runs" }
-    print $"($selected.id) \(($label), ($count))"
-    mut reports = []
-    for index in 1..$repeats {
-        let result = run-test $tmp $side $test.file $test.test profile $scope
-        if $result.exit_code != 0 {
-            print -e $"Recording failed on run ($index):\n($result.stderr)"
-            return 1
+def previous-test [tmp: path, config: record, checks: string, selected: record, against: string, callers: bool] {
+    let name = $selected.crate
+    let target = if $callers { "perf.callers" } else { "perf" }
+    let query = 'checks: checks."test-' + $name + '".' + $target + '.drvPath or null'
+    let drv = nix eval --json $checks --apply $query | from json
+    if $drv == null {
+        if $callers {
+            print -e $"No frame-pointer build for ($name) in ($against). Omit --callers to compare regular release profiles."
+        } else {
+            print -e $"($name) isn't a performance test crate in ($against)."
         }
-        if ($result.stderr | is-not-empty) and $result.stderr !~ "data has no samples!" {
-            print -e $result.stderr
-        }
-        $reports = $reports | append $result.stdout
+        return null
     }
-    hotspots $reports
+    let built = build-tests $tmp [$drv] --link previous
+    let side = test-side $config $built $name $drv
+    let matches = tests $tmp $side | where id == $selected.test.id
+    if ($matches | length) != 1 {
+        print -e $"Expected one test named ($selected.id) in ($against), found ($matches | length)."
+        return null
+    }
+    {test: $matches.0 side: $side}
+}
+
+def record-profile [tmp: path, case: record, mode: string, callers: bool] {
+    let flags = if $callers { [callers] } else { [] }
+    let result = run-test $tmp $case.side $case.test.file $case.test.test profile $mode ...$flags
+    if $result.exit_code != 0 {
+        print -e $result.stderr
+        return null
+    }
+    if ($result.stderr | is-not-empty) and $result.stderr !~ "data has no samples!" {
+        print -e $result.stderr
+    }
+    parse-profile $result.stdout $case.test.file $callers
 }

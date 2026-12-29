@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
 
-use std assert
+use std/assert
 use ../modules/rust/lib/perf-report.nu report
-use ../modules/rust/lib/perf-profile.nu summarize
+use test-perf-profile.nu
 use project.nu
 use units.nu
 
@@ -141,17 +141,6 @@ def sections [test: path] {
     }
 }
 
-def samples [] {
-    let result = summarize [
-        "# Total Lost Samples: 3\n 5 | app |[.] work \n  2 | lib |[.] work\n"
-        "# Total Lost Samples: 0\n 4 | app |[.] work \n 1 | lib |[.] 0x00001234\n"
-    ]
-    assert ($result.total == 12 and $result.lost == 3)
-    assert ($result.rows.count == [9 2 1])
-    assert ($result.rows.2.symbol == "[unresolved]")
-    assert ((summarize ["# No samples"]).total == 0)
-}
-
 def profiles [] {
     let list = perf list steady
     assert ($list.exit_code == 0) $list.stderr
@@ -161,7 +150,22 @@ def profiles [] {
         let error = perf profile ...$args
         assert ($error.exit_code == 2) $error.stderr
     }
+    for args in [[steady] [ignored] [missing] [workers --runs 0]] {
+        let error = perf run ...$args
+        assert ($error.exit_code == 2) $error.stderr
+    }
+    let caller = perf profile workload --callers
+    assert ($caller.exit_code == 0) $caller.stderr
+    assert ($caller.stdout | str contains "speed::spin <- speed::parent") $caller.stdout
+    let unchanged = perf profile workload --against HEAD
+    assert ($unchanged.exit_code == 0 and ($unchanged.stdout | str contains "unchanged")) $unchanged.stderr
     for case in [[test mode]; [$whole "whole test"] [workers sections]] {
+        let run = perf run $case.test --runs 2
+        assert ($run.exit_code == 0) $run.stderr
+        assert ($run.stdout | str contains $"($case.mode), 2 runs, medians")
+        for metric in ["wall time" "CPU time" memory] {
+            assert ($run.stdout | str contains $metric) $run.stdout
+        }
         let result = perf profile $case.test --runs 2
         assert ($result.exit_code == 0) $result.stderr
         assert ($result.stdout | str contains $"($case.mode), 2 runs")
@@ -218,6 +222,14 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 0 and ($result.stdout | str contains 'unchanged')) $result.stderr
 
     write-tests --new
+    for flags in [[] [--callers]] {
+        let diff = perf profile workload --against HEAD --runs 2 ...$flags
+        assert ($diff.exit_code == 0) $diff.stderr
+        assert ($diff.stdout | str contains "Estimated self CPU, ms/run") $diff.stdout
+        assert ($diff.stdout =~ '(?m)^ +0\.00 +[1-9][0-9]*\.\d+ +[1-9][0-9]*\.\d+ +speed::introduced_work') $diff.stdout
+    }
+    let missing = perf profile speed::test:speed::added --against HEAD
+    assert ($missing.exit_code == 2 and ($missing.stderr | str contains "found 0")) $missing.stderr
     let result = perf --against HEAD^
     assert ($result.exit_code == 0) $result.stderr
     let lines = $result.stdout | lines
@@ -260,6 +272,8 @@ def test [compare: path, --dynamic] {
     write-tests --broken
     let marker = $env.PWD | path dirname | path join marker
     open --raw flake.nix | str replace "packages = crates;" $"packages = crates; baseline.rust.tests.speed.env.MARKER = \"($marker)\";" | save -f flake.nix
+    let broken = perf run speed::test:speed::added --runs 2
+    assert ($broken.exit_code == 1 and ($broken.stderr | str contains "broken test")) $broken.stderr
     let profile = perf profile added_inconsistent
     assert ($profile.exit_code == 1 and ($profile.stderr | str contains "No section was measured")) $profile.stderr
     rm -f $marker
@@ -275,7 +289,7 @@ def test [compare: path, --dynamic] {
 # says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
     verdicts
-    samples
+    test-perf-profile
     child-cpu-time
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root

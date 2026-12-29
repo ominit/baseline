@@ -36,6 +36,7 @@
     config = serialize unitInputs.config;
     patches = lib.mapAttrs (_: serialize) unitInputs.patches;
     inherit (unitInputs) perf;
+    framePointers = unitInputs.framePointers or false;
     checkouts = lib.mapAttrs (_: serialize) checkouts;
   };
   environment = {

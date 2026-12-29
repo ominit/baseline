@@ -1,34 +1,110 @@
-export def summarize [reports: list<string>]: nothing -> record {
-    let lines = $reports | str join "\n" | lines
-    let lost = $lines | parse -r '^# Total Lost Samples: (?<count>\d+)' | each { $in.count | into int } | reduce --fold 0 {|n total| $total + $n }
-    let samples = $lines | parse -r '^\s*(?<count>\d+)\s*\|(?<dso>[^|]+)\|\[.\]\s+(?<symbol>.+)$'
-    | each {|row|
-        let name = $row.symbol | str trim
-        let symbol = if $name =~ '^(0x[0-9a-fA-F]+|\[unknown\])$' { "[unresolved]" } else { $name }
-        {count: ($row.count | into int) dso: ($row.dso | str trim) symbol: $symbol}
-    }
-    if ($samples | is-empty) { return {total: 0 lost: $lost rows: []} }
-    let rows = $samples | group-by --to-table dso symbol
-    | each {|group| {dso: $group.dso symbol: $group.symbol count: ($group.items.count | math sum)} }
-    | sort-by count --reverse
-    {total: ($samples.count | math sum) lost: $lost rows: $rows}
+def symbol [value: string] {
+    let name = $value | str trim
+    if $name =~ '^(0x[0-9a-fA-F]+|\[unknown\])$' { "[unresolved]" } else { $name }
 }
 
-export def hotspots [reports: list<string>]: nothing -> int {
-    let data = summarize $reports
+def object [value: string, file: string] {
+    let name = $value | str trim | path basename
+    if $name == $file { $name | str replace -r '-[a-z0-9]{16}$' '' } else { $name }
+}
+
+def stacks [script: string, file: string] {
+    $script | split row "\n\n" | where { ($in | str trim) != "" } | each {|block|
+        let lines = $block | lines
+        let period = $lines | first | str trim | into int
+        let frames = $lines | skip 1 | parse -r '^\s*[a-fA-F0-9]+\s+(?<symbol>.+) \((?<dso>.+)\)$'
+        if ($frames | is-empty) or ($frames | length) != (($lines | length) - 1) {
+            error make {msg: "Could not read every frame of a CPU sample."}
+        }
+        let names = $frames.symbol | each { symbol $in }
+        {count: 1 period: $period dso: (object $frames.0.dso $file) symbol: ($names | str join ' <- ')}
+    }
+}
+
+def aggregate [rows: list] {
+    $rows | group-by --to-table dso symbol
+    | each {|group|
+        {dso: $group.dso symbol: $group.symbol count: ($group.items.count | math sum) period: ($group.items.period | math sum)}
+    }
+    | sort-by count --reverse
+}
+
+export def parse-profile [output: string, file: string, callers: bool] {
+    let parts = $output | split row "# Callers\n"
+    let lines = $parts.0 | lines
+    let lost = $lines | parse -r '^# Total Lost Samples: (?<count>\d+)' | each { $in.count | into int } | reduce --fold 0 {|n total| $total + $n }
+    let flat = $lines | parse -r '^\s*(?<count>\d+)\s*\|\s*(?<period>\d+)\s*\|(?<dso>[^|]+)\|\[.\]\s+(?<symbol>.+)$'
+    | each {|row|
+        {count: ($row.count | into int) period: ($row.period | into int) dso: (object $row.dso $file) symbol: (symbol $row.symbol)}
+    }
+    let rows = if $callers {
+        let samples = stacks $parts.1 $file
+        let count = $flat | reduce --fold 0 {|row n| $row.count + $n }
+        if ($samples | length) != $count {
+            error make {msg: $"perf recorded ($count) samples but returned ($samples | length) stacks."}
+        }
+        aggregate $samples
+    } else { $flat }
+    {lost: $lost rows: $rows}
+}
+
+export def summarize [reports: list<record>] {
+    let rows = $reports | each { $in.rows } | flatten
+    let total = $rows | reduce --fold 0 {|row n| $n + $row.count }
+    {total: $total lost: ($reports.lost | math sum) rows: (aggregate $rows) runs: ($reports | length)}
+}
+
+def describe [data: record, label: string, callers: bool] {
+    print $"($label)($data.total) user-space CPU samples, ($data.lost) lost"
     if $data.total == 0 {
         print -e "No user-space CPU samples. Try more runs with --runs N or a longer CPU workload."
-        return 1
+        return false
     }
-    print $"($data.total) user-space CPU samples, ($data.lost) lost"
-    if "[unresolved]" in $data.rows.symbol {
+    if ($data.rows | any { "[unresolved]" in $in.symbol }) {
         print -e "Some symbols could not be resolved. Check whether the release profile strips symbols."
     }
-    print "  Self %   Samples  Function [object]"
-    for row in ($data.rows | first 20) {
-        let percent = 100 * $row.count / $data.total | into string --decimals 1 | fill --width 7 --alignment right
-        let count = $row.count | fill --width 9 --alignment right
-        print $"($percent)% ($count)  ($row.symbol) [($row.dso)]"
+    if $callers and not ($data.rows | any { " <- " in $in.symbol }) {
+        print -e "No callers were recovered. Only the sampled functions are shown."
+    }
+    true
+}
+
+export def differences [old: record, new: record] {
+    let before = $old.rows | each {|row| {symbol: $row.symbol dso: $row.dso old: ($row.period / $old.runs) new: 0} }
+    let after = $new.rows | each {|row| {symbol: $row.symbol dso: $row.dso old: 0 new: ($row.period / $new.runs)} }
+    $before | append $after | group-by --to-table dso symbol
+    | each {|group|
+        let a = ($group.items.old | math sum) / 1_000_000
+        let b = ($group.items.new | math sum) / 1_000_000
+        {symbol: $group.symbol dso: $group.dso old: $a new: $b delta: ($b - $a) magnitude: (($b - $a) | math abs)}
+    } | sort-by magnitude --reverse
+}
+
+def ms [value: number] {
+    $value | into string --decimals 2 | fill --width 10 --alignment right
+}
+
+export def hotspots [results: record, against: oneof<string, nothing>, callers: bool]: nothing -> int {
+    let new = summarize $results.new
+    let title = if $callers { "Function <- callers [object]" } else { "Function [object]" }
+    if $against != null {
+        let old = summarize $results.old
+        let a = describe $old $"($against): " $callers
+        let b = describe $new "Working copy: " $callers
+        if not ($a and $b) { return 1 }
+        print "Estimated self CPU, ms/run, largest absolute changes first"
+        print $"       Old        New      Delta  ($title)"
+        for row in (differences $old $new | first 20) {
+            print $"(ms $row.old) (ms $row.new) (ms $row.delta)  ($row.symbol) [($row.dso)]"
+        }
+    } else {
+        if not (describe $new "" $callers) { return 1 }
+        print $"  Self %   Samples  ($title)"
+        for row in ($new.rows | first 20) {
+            let percent = 100 * $row.count / $new.total | into string --decimals 1 | fill --width 7 --alignment right
+            let count = $row.count | fill --width 9 --alignment right
+            print $"($percent)% ($count)  ($row.symbol) [($row.dso)]"
+        }
     }
     0
 }

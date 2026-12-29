@@ -153,7 +153,7 @@
     patches = lib.mapAttrs (_: crate: crate.patch) settings.crates;
     inherit perf;
   };
-  units =
+  mkUnits = unitInputs:
     if dynamic
     then
       import ./lib/dynamic.nix {
@@ -167,6 +167,9 @@
         // {
           inherit lib pkgs registrySource data locked git stale;
         });
+
+  units = mkUnits unitInputs;
+  callerUnits = mkUnits (unitInputs // {framePointers = true;});
 
   hasDoctests = profile:
     if dynamic
@@ -211,6 +214,8 @@
   testMembers = lib.filterAttrs (_: member: member ? testBinaries) units.members;
   testBinaries = builtins.seq tests (lib.mapAttrs (_: member: member.testBinaries) testMembers);
 
+  callerBinaries = lib.genAttrs perf (name: callerUnits.members.${name}.testBinaries);
+
   guest = name: runner:
     vmTest {
       name = "test-${name}";
@@ -236,10 +241,13 @@
           touch "$out"
         '';
   in
-    check // lib.optionalAttrs test.perf {perf = binaries;};
+    check
+    // lib.optionalAttrs test.perf {
+      perf = binaries // {callers = callerBinaries.${name};};
+    };
 
   cli = import ./lib/cli.nix {
-    inherit lib pkgs system timeTest perf testBinaries testSettings guests vm;
+    inherit lib pkgs system timeTest perf testBinaries callerBinaries testSettings guests vm;
     inherit (inputs) rewind;
   };
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;

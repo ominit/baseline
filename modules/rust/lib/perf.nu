@@ -5,12 +5,17 @@ const runs = 20
 #   baseline perf --against REV [test-name-filter]
 #   baseline perf --against HEAD parse
 #   baseline perf list [filter]
-#   baseline perf profile TEST [--runs N]
+#   baseline perf run TEST [--runs N]
+#   baseline perf profile TEST [--runs N] [--against REV] [--callers]
 #
-# List and profile use the working copy, with no Git revision required.
-# Profile accepts a unique substring or a full name from list. It reports
-# where user-space CPU samples landed, not time spent in callers or waiting.
-# A warmup detects measured sections. Use --runs to repeat short workloads.
+# Use a unique substring or a full name from list. Run prints medians for
+# the working copy (20 runs by default). Profile samples user-space CPU
+# hotspots (one run by default). Increase --runs for short workloads.
+# With --against, profile compares estimated self CPU time per run, not
+# wall time or a regression verdict. Both sides use the same measurement scope.
+# --callers builds Rust code with frame pointers and keeps symbols. Both
+# revisions need this support when comparing. Arrows point from the sampled
+# function to up to four callers. Inlining and prebuilt libraries can hide frames.
 #
 # For a comparison, pass a Git revision such as main or HEAD.
 # The optional filter matches part of a test name.
@@ -55,21 +60,25 @@ def "main perf" [
     with-project perf {|tmp config| compare $tmp $config $against $test }
 }
 
-def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>]: nothing -> int {
-    let git = $config.git
-    let crates = $config.crates
+def revision-checks [git: path, against: string] {
     let root = ^$git rev-parse --show-toplevel | complete
     if $root.exit_code != 0 {
         print -e "Run this in the project's git repository."
-        return 2
+        return null
     }
     let root = $root.stdout | str replace -r '\n$' ''
     let revision = ^$git -C $root rev-parse --verify --quiet --end-of-options $"($against)^{commit}" | complete
     if $revision.exit_code != 0 {
         print -e $"Git has no revision '($against)'."
-        return 2
+        return null
     }
-    let revision = $revision.stdout | str trim
+    $"git+file://($root | url encode)?rev=($revision.stdout | str trim)#checks.($system)"
+}
+
+def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>]: nothing -> int {
+    let checks = revision-checks $config.git $against
+    if $checks == null { return 2 }
+    let crates = $config.crates
     let names = $crates | columns
     let current = $names | each { $"\"($in)\"" } | str join " "
     let query = 'checks: {
@@ -82,7 +91,7 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
         in if match != null && (builtins.tryEval (checks.${key} ? perf)).value then match else []
       ) (builtins.attrNames checks);
     }'
-    let old = nix eval --json $"git+file://($root | url encode)?rev=($revision)#checks.($system)" --apply $query | from json
+    let old = nix eval --json $checks --apply $query | from json
     for name in ($old.crates | where { $in not-in $names }) {
         print $"performance test crate ($name) is only in ($against), not compared"
     }
@@ -126,7 +135,8 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
         for test in $shared {
             let others = $old | where id == $test.id | first
             if $events == "" { $events = available-events $config.timer }
-            let samples = sample $tmp $crate.sides [$others $test] $events
+            let cases = [{side: $crate.sides.0 test: $others} {side: $crate.sides.1 test: $test}]
+            let samples = sample $tmp $cases $runs $events
             if $samples == null {
                 $failed = true
                 continue
@@ -140,9 +150,9 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
     if $failed { 1 } else { 0 }
 }
 
-def build-tests [tmp: path, drvs: list<string>] {
+def build-tests [tmp: path, drvs: list<string>, --link: string = "tests"] {
     let outputs = $drvs | uniq | each { $in + "^out" }
-    nix build --json --out-link ($tmp | path join tests) ...$outputs
+    nix build --json --out-link ($tmp | path join $link) ...$outputs
     | from json | each { [$in.drvPath ($in.outputs.out | path expand)] } | into record
 }
 
@@ -218,42 +228,54 @@ def reading [counts: record]: nothing -> record {
     }
 }
 
-def sample [tmp: path, sides: list<record>, tests: list<record>, events: string]: nothing -> any {
-    let labels = ["the comparison revision" "the working copy"]
+def sample [tmp: path, cases: list<record>, repeats: int, events: string, --profile, --callers]: nothing -> any {
+    let paired = ($cases | length) == 2
+    let labels = if $paired { ["the comparison revision" "the working copy"] } else { ["the working copy"] }
     let run = {|index mode|
-        let test = $tests | get $index
-        let result = measure $tmp ($sides | get $index) $test $events $mode
+        let case = $cases | get $index
+        let result = measure $tmp $case.side $case.test $events $mode
         if $result == null {
-            print -e $"  ($test.id) failed in ($labels | get $index)"
+            print -e $"  ($case.test.id) failed in ($labels | get $index)"
         }
         $result
     }
-    let old = do $run 0 sections
-    if $old == null { return null }
-    let new = do $run 1 sections
-    if $new == null { return null }
-    let sectioned = [$old $new] | where duration_time != "0" | length
-    let mode = if $sectioned == 2 { "sections" } else { "whole" }
+    mut sections = 0
+    for i in 0..<($cases | length) {
+        let warmup = do $run $i sections
+        if $warmup == null { return null }
+        if $warmup.duration_time != "0" { $sections += 1 }
+    }
+    let mode = if $sections == ($cases | length) { "sections" } else { "whole" }
+    let scope = if $mode == "sections" { "sections" } else if $sections > 0 {
+        "whole test, only one revision used sections"
+    } else { "whole test" }
 
     mut samples = []
-    for round in 1..$runs {
-        let order = if $round mod 2 == 0 { [0 1] } else { [1 0] }
+    for round in 1..$repeats {
+        let order = if not $paired { [0] } else if $round mod 2 == 0 { [0 1] } else { [1 0] }
         mut row = {}
         for index in $order {
-            let result = do $run $index $mode
-            if $result == null { return null }
-            if $mode == "sections" and $result.duration_time == "0" {
-                print -e $"  ($tests.0.id) failed in ($labels | get $index): no section measured on run ($round)"
-                return null
+            let case = $cases | get $index
+            let value = if $profile {
+                let recording = record-profile $tmp $case $mode $callers
+                if $recording == null {
+                    print -e $"Recording failed in ($labels | get $index) on run ($round)."
+                    return null
+                }
+                $recording
+            } else {
+                let result = do $run $index $mode
+                if $result == null { return null }
+                if $mode == "sections" and $result.duration_time == "0" {
+                    print -e $"  ($case.test.id) failed in ($labels | get $index): no section measured on run ($round)"
+                    return null
+                }
+                reading $result
             }
-            $row = $row | insert ([old new] | get $index) (reading $result)
+            let key = if $paired and $index == 0 { "old" } else { "new" }
+            $row = $row | insert $key $value
         }
         $samples = $samples | append $row
     }
-    let scope = match $sectioned {
-        0 => "whole test"
-        1 => "whole test, only one revision used sections"
-        2 => "sections"
-    }
-    {scope: $scope old: ($samples | get old) new: ($samples | get new)}
+    {scope: $scope old: (if $paired { $samples | get old }) new: ($samples | get new)}
 }
