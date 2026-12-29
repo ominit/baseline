@@ -195,7 +195,7 @@ pub fn tests(workspace: &Workspace, resolved: &Resolved, index: usize) -> Option
         ));
     }
     let mut linked = BTreeSet::new();
-    for edge in resolved.edges(&workspace.members, (Side::Target, index)) {
+    for edge in resolved.edges((Side::Target, index)) {
         if edge.kind != DepKind::Build {
             linked.insert(edge.unit);
         }

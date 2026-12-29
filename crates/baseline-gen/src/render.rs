@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::resolve::{Mode, resolve};
+use crate::resolve::{Mode, Resolver};
 use crate::workspace::Workspace;
 
 pub fn name(index: usize) -> String {
@@ -38,8 +38,9 @@ fn write_file(path: &Path, contents: &str) -> io::Result<()> {
 }
 
 pub fn write(out: &Path, workspace: &Workspace, baseline: &str) -> io::Result<()> {
-    let test = resolve(&workspace.members, Mode::Test);
-    let release = resolve(&workspace.members, Mode::Release);
+    let resolver = Resolver::new(&workspace.members);
+    let test = resolver.resolve(Mode::Test);
+    let release = resolver.resolve(Mode::Release);
 
     write_file(&out.join("Cargo.toml"), &manifest::root(workspace))?;
     write_file(

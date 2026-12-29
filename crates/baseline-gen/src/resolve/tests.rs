@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Mode, Side, resolve};
+use super::{Mode, Resolver, Side};
 use crate::workspace::{Dep, DepKind, Forward, Lib, Member, Platform};
 
 fn member(features: usize) -> Member {
@@ -46,7 +46,8 @@ fn dependent(kind: DepKind) -> Member {
 }
 
 fn build_dependency_features(dependent: Member, mode: Mode) -> BTreeSet<String> {
-    resolve(&[member(1), dependent], mode)
+    Resolver::new(&[member(1), dependent])
+        .resolve(mode)
         .features((Side::Host, 0))
         .clone()
 }
