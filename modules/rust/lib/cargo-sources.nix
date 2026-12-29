@@ -105,39 +105,16 @@
     then plannedWorkspace
     else workspace;
 
-  targets = path: let
-    exists = file: builtins.pathExists (root + "/${path}/${file}");
-    discover = dir:
-      lib.optionals (exists dir) (lib.concatLists (lib.mapAttrsToList (
-        name: type:
-          if type != "directory" && lib.hasSuffix ".rs" name
-          then ["${dir}/${name}"]
-          else lib.optional (type != "regular" && exists "${dir}/${name}/main.rs") "${dir}/${name}/main.rs"
-      ) (builtins.readDir (root + "/${path}/${dir}"))));
-    cargo = packages.${path};
-    build = cargo.package.build or [];
-    listed = [(cargo.lib or {})] ++ lib.concatMap (kind: cargo.${kind} or []) ["bench" "bin" "example" "test"];
-    named =
-      ["build.rs" "src/lib.rs" "src/main.rs"]
-      ++ map (bin: "src/${bin.name}.rs") (cargo.bin or [])
-      ++ lib.catAttrs "path" listed
-      ++ lib.optionals (!lib.isBool build) (lib.toList build);
-  in
-    lib.genAttrs (lib.filter exists named ++ lib.concatMap discover ["benches" "examples" "src/bin" "tests"]) (_: "");
+  targets = lib.mapAttrs (import ./cargo-targets.nix {inherit lib root manifest;}) packages;
 
   planManifests =
     forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${path};})
     // {"Cargo.toml" = plannedWorkspace;};
-  planTargets = forPackages localPaths targets;
+  planTargets = forPackages localPaths (path: targets.${path}.files);
 
   libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
   hasBuildScript = path: (packages.${path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
-  hasDoctests = path: let
-    cargo = packages.${path};
-  in
-    cargo.lib.doctest or true
-    && lib.any (kind: builtins.elem kind ["lib" "rlib" "proc-macro"]) (cargo.lib.crate-type or cargo.lib.crate_type or ["lib"])
-    && (cargo ? lib || (cargo.package.autolib or true && builtins.pathExists (root + "/${path}/src/lib.rs")));
+  hasDoctests = path: targets.${path}.hasDoctests;
 
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
@@ -192,6 +169,7 @@
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
   inherit libName memberFiles hasDoctests;
+  hasTests = path: targets.${path}.hasTests;
   doctestScripts =
     lib.optionals (lib.count hasDoctests memberPaths > 1)
     (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));

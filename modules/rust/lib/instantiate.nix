@@ -56,9 +56,7 @@ let
   built =
     if release
     then units.members
-    else if profile == "perf"
-    then lib.getAttrs params.perf units.members
-    else removeAttrs units.members params.perf;
+    else lib.filterAttrs (_: pkg: pkg.testProfile or null == profile) units.members;
 in
   if dependencies == ""
   then {

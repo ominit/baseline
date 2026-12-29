@@ -5,6 +5,7 @@
   localPaths,
   doctestScripts,
   hasDoctests,
+  hasTests,
   root,
   locked,
   memberPaths,
@@ -108,7 +109,9 @@
     '';
   select = group: name: path:
     dynamic group name (drvFile name {} ''
-      cp "$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} 'getpath($path)' ${group.graph})" "$out"
+      selected=$(${lib.getExe pkgs.jq} -er --argjson path ${lib.escapeShellArg (builtins.toJSON path)} \
+        'getpath($path) // error("baseline: no Cargo \($path[0]) for \($path[1])")' ${group.graph})
+      cp "$selected" "$out"
     '');
   package = member: version: let
     name = "${member}-${version}";
@@ -122,16 +125,18 @@
       then (lib.importTOML (root + "/Cargo.toml")).workspace.package.version
       else pkg.version or "0.0.0";
   in
-    lib.nameValuePair name {
-      build = (package name version) // {inherit version;};
-      testBinaries = select (
-        if builtins.elem name unitInputs.perf
-        then graphs.perf
-        else if hasDoctests path
-        then graphs.test
-        else plainTests
-      ) "${name}-tests-${version}" ["tests" name];
-    };
+    lib.nameValuePair name ({
+        build = (package name version) // {inherit version;};
+      }
+      // lib.optionalAttrs (hasTests path) {
+        testBinaries = select (
+          if builtins.elem name unitInputs.perf
+          then graphs.perf
+          else if hasDoctests path
+          then graphs.test
+          else plainTests
+        ) "${name}-tests-${version}" ["tests" name];
+      });
 in
   lib.mapAttrs (profile: group: {log = select group "baseline-${profile}.log" ["logs" profile];}) graphs
   // {

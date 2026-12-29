@@ -13,12 +13,12 @@
   settings = import ./lib/settings.nix {
     inherit lib locked;
     rust = config.baseline.rust;
-    members = builtins.attrNames units.members;
-    candidates = map cargoSources.packageName (
+    members = builtins.attrNames testMembers;
+    candidates = map cargoSources.packageName (builtins.filter cargoSources.hasTests (
       if dynamic
       then memberPaths
       else localPaths
-    );
+    ));
   };
   inherit (settings) tests perf;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
@@ -149,7 +149,7 @@
       import ./lib/dynamic.nix {
         inherit lib pkgs root memberPaths localPaths locked plan unitInputs;
         inherit (inputs) nixpkgs;
-        inherit (cargoSources) doctestScripts hasDoctests;
+        inherit (cargoSources) doctestScripts hasDoctests hasTests;
         inherit (git) checkouts;
       }
     else
@@ -198,7 +198,8 @@
     perf = test.perf or false;
     vm = test.vm or false;
   };
-  testBinaries = builtins.seq tests (lib.mapAttrs (_: member: member.testBinaries) units.members);
+  testMembers = lib.filterAttrs (_: member: member ? testBinaries) units.members;
+  testBinaries = builtins.seq tests (lib.mapAttrs (_: member: member.testBinaries) testMembers);
 
   guests =
     lib.mapAttrs (name: binaries:

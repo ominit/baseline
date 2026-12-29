@@ -116,7 +116,7 @@
   closure = name: reachable (dependencies name);
 
   graph = name: let
-    primary = lib.genAttrs (map packageOf data.${name}.roots) (_: true);
+    rootsByPackage = lib.groupBy packageOf data.${name}.roots;
     crossPackageDeps = key: let
       package = packageOf key;
     in
@@ -155,7 +155,7 @@
       contentAddressed =
         dynamic
         && name == "release"
-        && primary ? ${package}
+        && rootsByPackage ? ${package}
         && key == "${package} lib"
         && consumed ? ${key}
         && lib.all (kind: builtins.elem kind ["lib" "rlib"]) (entry.crateTypes or ["lib"]);
@@ -172,7 +172,7 @@
               inherit key entry config;
               profile = data.profiles.${entry.profile};
               inherit (sources.${package}) dir root;
-              primary = primary ? ${package};
+              primary = rootsByPackage ? ${package};
               deps = lib.genAttrs (entry.deps or []) (dep: "${units.${dep}}");
             }
             // lib.optionalAttrs contentAddressed {
@@ -186,7 +186,7 @@
         });
     units = (lib.mapAttrs makeUnit data.${name}.units) // cached.${name} or {};
   in {
-    inherit units pathInputs;
+    inherit units pathInputs rootsByPackage;
     dependencies = lib.filterAttrs (key: _: independent.${key}) units;
     reports = package: roots: let
       deps = dependencies name;
@@ -223,8 +223,7 @@
   graphs = lib.genAttrs (["release" "test"] ++ lib.optional (perf != []) "perf") graph;
   inherit (graphs) release;
 
-  rootsOf = graph: package: builtins.filter (key: packageOf key == package) data.${graph}.roots;
-  memberPackages = lib.unique (map packageOf (data.release.roots ++ data.test.roots));
+  memberPackages = builtins.attrNames (release.rootsByPackage // graphs.test.rootsByPackage);
   versionOf = package: let
     nameVersion = builtins.match "(.*#)?[^@#]*@(.*)" package;
     found = builtins.filter (locked: locked.name == package && !(locked ? source)) locked;
@@ -237,76 +236,74 @@
 
   member = package: let
     name = nameOf package;
-    releaseRoots = rootsOf "release" package;
+    releaseRoots = release.rootsByPackage.${package} or [];
     testProfile =
       if builtins.elem name perf
       then "perf"
       else "test";
     test = graphs.${testProfile};
-    testRoots = let
-      roots = rootsOf testProfile package;
-    in
-      if roots == []
-      then stale "no plan for the tests of ${name}"
-      else roots;
+    testRoots = test.rootsByPackage.${package} or [];
     releaseSources = map (key: stores.${packageOf key}) (closure "release" releaseRoots);
     unitList = graph: keys: lib.concatLines (map (key: "${graph.units.${key}}") keys);
-  in {
-    build =
-      bundle "${name}-${versionOf package}" {
-        version = versionOf package;
-        units = unitList release releaseRoots;
-        sources = lib.concatLines (lib.unique releaseSources);
-        reports = release.reports package releaseRoots;
-        passAsFile = ["units" "sources" "reports"];
-      } ''
-        ${builder} --check-dependencies "$reportsPath"
-        mkdir "$out"
-        while read -r unit; do
-          jq -r '. as $unit | .files[] |
-            if .[0] == "bin" then "\(.[1])\tbin/\($unit.name)"
-            elif .[0] == "cdylib" or .[0] == "dylib" then "\(.[1])\tlib/lib\($unit.crateName).so"
-            elif .[0] == "staticlib" then "\(.[1])\tlib/lib\($unit.crateName).a"
-            else empty end' "$unit/nix-support/baseline-unit.json"
-        done < "$unitsPath" | while IFS=$'\t' read -r file target; do
-          install -D "$file" "$out/$target"
-        done
-        find "$out" -type f | while read -r file; do
-          if isELF "$file"; then
-            patchelf --shrink-rpath "$file"
-          fi
-        done
-        find "$out" -type f -exec perl -0777 -pi -e '
-          BEGIN {
-            open my $sources, "<", $ENV{sourcesPath} or die;
-            %source = map { $_ => 1 } <$sources> =~ m{/nix/store/([a-z0-9]{32})}g;
+  in
+    {
+      build =
+        bundle "${name}-${versionOf package}" {
+          version = versionOf package;
+          units = unitList release releaseRoots;
+          sources = lib.concatLines (lib.unique releaseSources);
+          reports = release.reports package releaseRoots;
+          passAsFile = ["units" "sources" "reports"];
+        } ''
+          ${builder} --check-dependencies "$reportsPath"
+          mkdir "$out"
+          while read -r unit; do
+            jq -r '. as $unit | .files[] |
+              if .[0] == "bin" then "\(.[1])\tbin/\($unit.name)"
+              elif .[0] == "cdylib" or .[0] == "dylib" then "\(.[1])\tlib/lib\($unit.crateName).so"
+              elif .[0] == "staticlib" then "\(.[1])\tlib/lib\($unit.crateName).a"
+              else empty end' "$unit/nix-support/baseline-unit.json"
+          done < "$unitsPath" | while IFS=$'\t' read -r file target; do
+            install -D "$file" "$out/$target"
+          done
+          find "$out" -type f | while read -r file; do
+            if isELF "$file"; then
+              patchelf --shrink-rpath "$file"
+            fi
+          done
+          find "$out" -type f -exec perl -0777 -pi -e '
+            BEGIN {
+              open my $sources, "<", $ENV{sourcesPath} or die;
+              %source = map { $_ => 1 } <$sources> =~ m{/nix/store/([a-z0-9]{32})}g;
+            }
+            s{/nix/store/([a-z0-9]{32})}{exists $source{$1} ? "/nix/store/" . ("e" x 32) : $&}ge
+          ' {} +
+        '';
+    }
+    // lib.optionalAttrs (testRoots != []) {
+      inherit testProfile;
+      testBinaries = let
+        buildOnly = builtins.filter (key: !lib.hasSuffix " test" key && !lib.hasSuffix " doctest" key) testRoots;
+      in
+        bundle "${name}-tests-${versionOf package}" ({
+            units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
+            doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
+            reports = test.reports package testRoots;
+            passAsFile = ["units" "doctests" "reports"] ++ lib.optional (buildOnly != []) "buildOnly";
           }
-          s{/nix/store/([a-z0-9]{32})}{exists $source{$1} ? "/nix/store/" . ("e" x 32) : $&}ge
-        ' {} +
-      '';
-
-    testBinaries = let
-      buildOnly = builtins.filter (key: !lib.hasSuffix " test" key && !lib.hasSuffix " doctest" key) testRoots;
-    in
-      bundle "${name}-tests-${versionOf package}" ({
-          units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
-          doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
-          reports = test.reports package testRoots;
-          passAsFile = ["units" "doctests" "reports"] ++ lib.optional (buildOnly != []) "buildOnly";
-        }
-        // lib.optionalAttrs (buildOnly != []) {buildOnly = unitList test buildOnly;}) ''
-        ${builder} --check-dependencies "$reportsPath"
-        mkdir -p "$out/tests"
-        ln -s ${sources.${package}.dir} "$out/src"
-        cp "$doctestsPath" "$out/doctests"
-        while read -r unit; do
-          info="$unit/nix-support/baseline-unit.json"
-          file=$(jq -r '.bin | split("/") | last' "$info")
-          install -D "$(jq -r .bin "$info")" "$out/tests/$file"
-          jq --arg file "$file" '{($file): {name, kind, env: .testEnv, defaults: .testEnvDefaults}}' "$info"
-        done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
-      '';
-  };
+          // lib.optionalAttrs (buildOnly != []) {buildOnly = unitList test buildOnly;}) ''
+          ${builder} --check-dependencies "$reportsPath"
+          mkdir -p "$out/tests"
+          ln -s ${sources.${package}.dir} "$out/src"
+          cp "$doctestsPath" "$out/doctests"
+          while read -r unit; do
+            info="$unit/nix-support/baseline-unit.json"
+            file=$(jq -r '.bin | split("/") | last' "$info")
+            install -D "$(jq -r .bin "$info")" "$out/tests/$file"
+            jq --arg file "$file" '{($file): {name, kind, env: .testEnv, defaults: .testEnvDefaults}}' "$info"
+          done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
+        '';
+    };
 in
   graphs
   // {
