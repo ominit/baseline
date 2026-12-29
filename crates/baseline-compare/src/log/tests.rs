@@ -21,6 +21,21 @@ fn commands_split_into_environment_program_and_arguments() {
 }
 
 #[test]
+fn cargo_environment_names_can_include_unicode_and_punctuation() {
+    let log = "     Running `CARGO_BIN_EXE_café='/out/café' δ='π' rustc --test tests/test.rs`
+     Running `CARGO_FEATURE_A.B=1 CARGO_FEATURE_C++=1 CARGO_FEATURE_CAFÉ=1 /build=dir/build_script_build`
+";
+    let commands = parse(log).expect("parsed");
+    assert_eq!(commands[0].program, "rustc");
+    assert_eq!(commands[0].env["CARGO_BIN_EXE_café"], "/out/café");
+    assert_eq!(commands[0].env["δ"], "π");
+    assert_eq!(commands[1].program, "/build=dir/build_script_build");
+    assert_eq!(commands[1].env["CARGO_FEATURE_A.B"], "1");
+    assert_eq!(commands[1].env["CARGO_FEATURE_C++"], "1");
+    assert_eq!(commands[1].env["CARGO_FEATURE_CAFÉ"], "1");
+}
+
+#[test]
 fn a_value_can_span_lines() {
     let log = "     Running `DESCRIPTION='two\nlines' /out/build_script_build`\n     Running `rustc a.rs`\n";
     let commands = parse(log).expect("parsed");

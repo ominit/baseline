@@ -53,7 +53,7 @@ fn command(text: &str) -> Result<Command, String> {
     let mut env = BTreeMap::new();
     for word in words.by_ref() {
         match word.split_once('=') {
-            Some((name, value)) if is_env_name(name) => {
+            Some((name, value)) if !name.is_empty() && !name.contains(['/', '\\']) => {
                 env.insert(name.to_owned(), value.to_owned());
             }
             _ => {
@@ -66,14 +66,6 @@ fn command(text: &str) -> Result<Command, String> {
         }
     }
     Err(format!("no program in {}", excerpt(text)))
-}
-
-fn is_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|char| matches!(char, '_' | '-') || char.is_ascii_alphanumeric())
 }
 
 fn excerpt(text: &str) -> String {
