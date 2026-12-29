@@ -190,6 +190,10 @@ def test [compare: path, --dynamic] {
             baseline.rust.tests.baseline-perf.perf = true;
             checks.test-unrelated = throw "unrelated test unavailable";' | save -f flake.nix
     project relock
+    'compile_error!("broken profile build");' | save -a crates/speed/tests/speed.rs
+    commit 'Break the previous profile build'
+    let broken_profile = git rev-parse HEAD | str trim
+    write-tests
     commit 'Enable performance tests for both crates'
     let both = perf --against HEAD
     assert ($both.exit_code == 0 and ($both.stdout | str contains "unchanged")) $both.stderr
@@ -223,6 +227,9 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
     let profile = perf profile workload --against $plain
     assert ($profile.exit_code == 2 and ($profile.stderr | str contains "isn't a performance test crate")) $profile.stderr
+    let profile = perf profile workload --against $broken_profile
+    assert ($profile.exit_code != 0 and $profile.exit_code != 2) $profile.stderr
+    assert ($profile.stderr | str contains "broken profile build") $profile.stderr
     let result = perf --against $plain
     assert ($result.exit_code == 1 and ($result.stderr | str contains "isn't a performance test crate")) $result.stderr
     let result = perf --against HEAD
