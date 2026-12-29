@@ -44,6 +44,9 @@ fn only_ambiguous_rev_hashes_are_refetched_once() {
 fn cargo_settings_from_the_environment_stay_out_of_the_lock() {
     for name in [
         "RUSTFLAGS",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_INCREMENTAL",
         "CARGO_PROFILE_DEV_DEBUG",

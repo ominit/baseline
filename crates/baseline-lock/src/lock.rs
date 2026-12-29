@@ -105,7 +105,10 @@ fn run(command: &mut Command) -> io::Result<Vec<u8>> {
 /// variables too, and those would change the lock, so only the ones that say where crates come from
 /// get through.
 fn passes_to_cargo(name: &str) -> bool {
-    if name == "RUSTFLAGS" {
+    if matches!(
+        name,
+        "RUSTFLAGS" | "RUSTC" | "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER"
+    ) {
         return false;
     }
     !name.starts_with("CARGO_")
@@ -120,6 +123,16 @@ fn passes_to_cargo(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
+fn cargo_command() -> Command {
+    let mut command = Command::new("cargo");
+    for (name, _) in std::env::vars_os() {
+        if !name.to_str().is_some_and(passes_to_cargo) {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 struct Cargo<'a> {
     root: &'a Path,
     sources: Option<&'a Sources>,
@@ -128,12 +141,7 @@ struct Cargo<'a> {
 
 impl Cargo<'_> {
     fn json(&self, args: &[&str], env: &[(&str, &str)]) -> io::Result<Value> {
-        let mut command = Command::new("cargo");
-        for (name, _) in std::env::vars_os() {
-            if !name.to_str().is_some_and(passes_to_cargo) {
-                command.env_remove(name);
-            }
-        }
+        let mut command = cargo_command();
         command
             .current_dir(self.root)
             .envs(env.iter().copied())
@@ -154,7 +162,7 @@ impl Cargo<'_> {
 }
 
 fn host(root: &Path) -> io::Result<String> {
-    let stdout = run(Command::new("cargo").current_dir(root).arg("-vV"))?;
+    let stdout = run(cargo_command().current_dir(root).arg("-vV"))?;
     String::from_utf8_lossy(&stdout)
         .lines()
         .find_map(|line| line.strip_prefix("host: "))

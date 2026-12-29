@@ -3,11 +3,10 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
-use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::invalid;
+use super::{cargo_command, invalid};
 
 pub(super) fn isolated() -> io::Result<Option<TempDir>> {
     let Some(home) = env::var_os("CARGO_HOME")
@@ -28,7 +27,7 @@ pub(super) fn isolated() -> io::Result<Option<TempDir>> {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    let config = Command::new("cargo")
+    let config = cargo_command()
         .current_dir(temp.path())
         .env("CARGO_HOME", &home)
         .env("RUSTC_BOOTSTRAP", "1")

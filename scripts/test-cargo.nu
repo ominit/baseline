@@ -66,7 +66,8 @@ offline = true' | save ($home | path join config)
 opt-level = 1
 [profile.test]
 debug = false' | save ($home | path join build.toml)
-    with-env {CARGO_HOME: $home} {
+    let missing = $tmp | path join missing-compiler
+    with-env {CARGO_HOME: $home RUSTC: $missing RUSTC_WRAPPER: $missing RUSTC_WORKSPACE_WRAPPER: $missing} {
         project write-lock
         assert ((open --raw baseline.lock) == $expected)
         let config = open --raw .cargo/config.toml
