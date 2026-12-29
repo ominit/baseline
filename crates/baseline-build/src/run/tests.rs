@@ -1,5 +1,25 @@
-use super::{cfg_env, profile_root};
+use serde_json::json;
+
+use super::{cfg_env, dylib_path, profile_root};
 use crate::cfg::Cfg;
+use crate::info::Dep;
+
+#[test]
+fn build_scripts_search_rust_libraries_before_inherited_paths_then_native_libraries() {
+    let mut script = Dep {
+        key: "build".into(),
+        out: "build".into(),
+        info: json!({"dylibDirs": ["rust"], "nativeDirs": ["out/lib"]}),
+    };
+    assert_eq!(
+        dylib_path(&script, "std", Some("first:second")).unwrap(),
+        "rust:std:first:second:out/lib"
+    );
+    script.info["nativeDirs"] = json!(["out/lib:/shared"]);
+    assert!(dylib_path(&script, "std", None).is_err());
+    script.info = json!({});
+    assert_eq!(dylib_path(&script, "std", Some("")).unwrap(), "std");
+}
 
 #[test]
 fn build_scripts_see_the_target_cfgs_features_and_assertions() {

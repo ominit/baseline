@@ -55,13 +55,28 @@ fn cfg_env(cfgs: &[Cfg], features: &[String], debug_assertions: bool) -> BTreeMa
         .collect()
 }
 
+fn dylib_path(script: &Dep, libdir: &str, inherited: Option<&str>) -> io::Result<String> {
+    let inherited = inherited
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .flat_map(|s| s.split(':'));
+    let paths = script
+        .strings("dylibDirs")
+        .chain([libdir])
+        .chain(inherited)
+        .chain(script.strings("nativeDirs"));
+    env::join_paths(paths)
+        .map(|value| value.to_string_lossy().into_owned())
+        .map_err(|error| invalid(format!("{}: {error}", host::DYLIB_PATH)))
+}
+
 /// Runs a package's build script, with the environment cargo gives it.
 pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     let deps = Dep::read(&unit.deps)?;
-    let script = deps
+    let (script, bin) = deps
         .iter()
         .find(|dep| dep.kind() == "build-script" && dep.package() == unit.package)
-        .and_then(|dep| dep.info["bin"].as_str())
+        .and_then(|dep| Some((dep, dep.info["bin"].as_str()?)))
         .ok_or_else(|| invalid(format!("{} depends on no build script", unit.key)))?;
     let out_dir = out.join("out");
     fs::create_dir_all(&out_dir)?;
@@ -70,7 +85,7 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
         return Err(invalid("baseline doesn't support trim-paths".to_owned()));
     }
 
-    let mut process = Process::new(script, unit.dir.clone());
+    let mut process = Process::new(bin, unit.dir.clone());
     host::package_env(&mut process, unit);
     process
         .env("OUT_DIR", out_dir.to_string_lossy())
@@ -112,11 +127,7 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
         .get(host::DYLIB_PATH)
         .cloned()
         .or_else(|| env::var(host::DYLIB_PATH).ok());
-    let mut paths = host.target_libdir.clone();
-    if let Some(existing) = inherited.filter(|value| !value.is_empty()) {
-        paths.push(':');
-        paths.push_str(&existing);
-    }
+    let paths = dylib_path(script, &host.target_libdir, inherited.as_deref())?;
     process.env(host::DYLIB_PATH, paths);
     let line = process.line();
     eprintln!("{line}");

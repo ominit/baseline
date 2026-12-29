@@ -308,6 +308,33 @@ fn internal_dirs(paths: &[LibraryPath<'_>]) -> Vec<String> {
         .collect()
 }
 
+fn record_runtime_dirs(
+    info: &mut Value,
+    target: &Target,
+    dylib: Option<&Path>,
+    compiled: &[&Dep],
+    paths: &[LibraryPath<'_>],
+) {
+    if target.kind == Kind::BuildScript {
+        let native = internal_dirs(paths);
+        if !native.is_empty() {
+            info["nativeDirs"] = native.into();
+        }
+    } else if !target.is_linkable() || target.for_host() {
+        return;
+    }
+
+    let own = dylib.map(Path::to_string_lossy);
+    let dirs = unique(
+        own.as_deref()
+            .into_iter()
+            .chain(compiled.iter().flat_map(|dep| dep.strings("dylibDirs"))),
+    );
+    if !dirs.is_empty() {
+        info["dylibDirs"] = dirs.into();
+    }
+}
+
 fn doctest_paths<'a>(paths: &[LibraryPath<'a>]) -> Vec<&'a str> {
     let mut sorted = paths.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|path| (path.kind, path.owner.is_none(), path.owner, path.value));
@@ -495,8 +522,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
 
     let (to_link, scripts) = scripts(&target, &runs, &compiled)?;
     let library_paths = library_paths(&scripts);
-    let native_dirs = internal_dirs(&library_paths);
-    for path in library_paths {
+    for path in &library_paths {
         rustc.args(["-L", path.value]);
     }
     let pass_l_flag = target.kind == Kind::Lib || !unit.manifest.has_lib;
@@ -566,7 +592,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         );
     }
     let (env, defaults) = if test {
-        let mut env = test_env(unit, host, &runs, &compiled, native_dirs);
+        let mut env = test_env(unit, host, &runs, &compiled, internal_dirs(&library_paths));
         env.extend(bin_env);
         let mut defaults = BTreeMap::new();
         for (name, value, force) in config.variables() {
@@ -577,7 +603,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
     } else {
         (BTreeMap::new(), BTreeMap::new())
     };
-    let info = json!({
+    let mut info = json!({
         "package": unit.package,
         "packageName": unit.manifest.name,
         "unused": unused_dependencies(unit, &target, &compiled, &unused),
@@ -597,6 +623,15 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         "testEnv": env,
         "testEnvDefaults": defaults,
     });
+    if !test {
+        record_runtime_dirs(
+            &mut info,
+            &target,
+            dylib.then_some(out),
+            &compiled,
+            &library_paths,
+        );
+    }
     let line = match (&unit.metadata, &unit.root) {
         (Some(_), Some(root)) => line.replace(root.to_string_lossy().as_ref(), "/workspace"),
         _ => line,

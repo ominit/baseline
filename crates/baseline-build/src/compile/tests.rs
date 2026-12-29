@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     allows_unused_pub, applies_to, assertion_args, codegen_args, doctest_paths, files,
-    library_paths, search_paths, strip_args,
+    library_paths, record_runtime_dirs, search_paths, strip_args,
 };
 use crate::info::Dep;
 use crate::output::LinkArgTarget;
@@ -127,13 +127,41 @@ fn files_are_named_like_rustc_names_them() {
     );
 }
 
-#[test]
-fn search_paths_keep_the_first_occurrence_in_dependency_order() {
-    let dep = |out: &str, info| Dep {
+fn dep(out: &str, info: serde_json::Value) -> Dep {
+    Dep {
         key: out.into(),
         out: out.into(),
         info,
-    };
+    }
+}
+
+#[test]
+fn build_scripts_load_rust_dylibs_through_rlibs_and_only_internal_native_dirs() {
+    let mut leaf = dep("leaf", json!({}));
+    let dylib = target(Kind::Lib, "leaf", &["dylib"]);
+    record_runtime_dirs(&mut leaf.info, &dylib, Some(Path::new(&leaf.out)), &[], &[]);
+    let mut bridge = dep("bridge", json!({}));
+    let rlib = target(Kind::Lib, "bridge", &["rlib"]);
+    record_runtime_dirs(&mut bridge.info, &rlib, None, &[&leaf], &[]);
+    let runs = [dep(
+        "run",
+        json!({
+            "packageName": "leaf",
+            "outDir": "run/out",
+            "libraryPaths": ["native=run/out/lib", "native=run/outside", "native=/shared"],
+        }),
+    )];
+    let script = target(Kind::BuildScript, "build", &["bin"]);
+    for deps in [vec![&leaf], vec![&bridge], vec![&bridge, &leaf]] {
+        let mut info = json!({});
+        record_runtime_dirs(&mut info, &script, None, &deps, &library_paths(&runs));
+        assert_eq!(info["dylibDirs"], json!(["leaf"]));
+        assert_eq!(info["nativeDirs"], json!(["run/out/lib"]));
+    }
+}
+
+#[test]
+fn search_paths_keep_the_first_occurrence_in_dependency_order() {
     let lib = dep("lib", json!({"searchPaths": ["shared", "other"]}));
     let other = dep("other", json!({"searchPaths": ["shared", "last"]}));
     let script = dep("script", json!({"kind": "build-script"}));
