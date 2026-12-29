@@ -104,7 +104,9 @@
     };
 
   packageKeys = profile: map packageOf (builtins.attrNames data.${profile}.units);
-  sources = lib.genAttrs (lib.concatMap packageKeys (["release" "test"] ++ lib.optional (perf != []) "perf")) source;
+  featureProfiles = builtins.filter (lib.hasInfix ":") (builtins.attrNames data);
+  profiles = ["release" "test"] ++ lib.optional (data ? perf) "perf" ++ featureProfiles;
+  sources = lib.genAttrs (lib.concatMap packageKeys profiles) source;
   stores = (lib.mapAttrs (_: value: value.store) sources) // cached.stores or {};
 
   reachable = deps: roots:
@@ -210,7 +212,7 @@
         build-dependencies = group (matching "build-script( host)?" targets);
       };
     log =
-      bundle "baseline-${name}.log" {
+      bundle (lib.strings.sanitizeDerivationName "baseline-${name}.log") {
         logs = lib.concatLines (map (unit: toString (unit.compileLog or "${unit}/nix-support/baseline-log")) (builtins.attrValues units));
         passAsFile = ["logs"];
       } ''
@@ -220,7 +222,7 @@
       ''
       // {byKey = units;};
   };
-  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (perf != []) "perf") graph;
+  graphs = lib.genAttrs profiles graph;
   inherit (graphs) release;
 
   memberPackages = builtins.attrNames (release.rootsByPackage // graphs.test.rootsByPackage);
@@ -234,13 +236,9 @@
     then (builtins.head found).version
     else stale "no single locked package ${package}";
 
-  member = package: let
+  member = package: testProfile: let
     name = nameOf package;
     releaseRoots = release.rootsByPackage.${package} or [];
-    testProfile =
-      if builtins.elem name perf
-      then "perf"
-      else "test";
     test = graphs.${testProfile};
     testRoots = test.rootsByPackage.${package} or [];
     releaseSources = map (key: stores.${packageOf key}) (closure "release" releaseRoots);
@@ -308,5 +306,19 @@ in
   graphs
   // {
     externalStores = lib.genAttrs (builtins.filter externalPackage (packageKeys "release")) (key: stores.${key});
-    members = lib.listToAttrs (map (package: lib.nameValuePair (nameOf package) (member package)) memberPackages);
+    members = lib.listToAttrs (map (package: let
+        name = nameOf package;
+      in
+        lib.nameValuePair name (member package (
+          if builtins.elem name perf
+          then "perf"
+          else "test"
+        )))
+      memberPackages);
+    featureBinaries = lib.genAttrs featureProfiles (profile: let
+      roots = builtins.attrNames graphs.${profile}.rootsByPackage;
+    in
+      if builtins.length roots != 1
+      then throw "baseline: expected tests for one member with ${profile}"
+      else (member (builtins.head roots) profile).testBinaries);
   }

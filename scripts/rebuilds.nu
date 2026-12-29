@@ -5,7 +5,7 @@ use rebuilds/store.nu
 use rebuilds/explain.nu
 
 def changes [before: record, after: record] {
-    [release test perf checks "test checks"] | each {|group|
+    $before | columns | append ($after | columns) | uniq | each {|group|
         let a = $before | get -o $group | default {}
         let b = $after | get -o $group | default {}
         explain changed $a $b | each {|key|

@@ -11,6 +11,7 @@
   memberManifests,
   checkouts,
   plan,
+  featurePlans,
   unitInputs,
 }: let
   serialize = value: let
@@ -75,9 +76,14 @@
       cp "$path" "$out"
     '';
   makeGraph = profile: withPaths: let
-    inputs = environment // {inherit profile;};
+    inputs =
+      environment
+      // {
+        inherit profile;
+        plan = featurePlans.${profile}.plan or plan;
+      };
     generate = name: extra:
-      pkgs.runCommand "baseline-${profile}-${name}" (inputs // extra) ''
+      pkgs.runCommand (lib.strings.sanitizeDerivationName "baseline-${profile}-${name}") (inputs // extra) ''
         export HOME=$TMPDIR
         ${instantiate} --strict --json > "$out"
       '';
@@ -91,7 +97,7 @@
         doctestPaths = builtins.outputOf pathsDrv.outPath "out";
       });
   in {inherit inputs dependencies graph;};
-  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf") (profile: makeGraph profile (profile == "test"));
+  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf" ++ builtins.attrNames featurePlans) (profile: makeGraph profile (profile == "test"));
   plainTests = makeGraph "test" false;
   dynamic = group: name: drv: let
     output =
@@ -101,7 +107,7 @@
   in
     pkgs.runCommand name {
       passthru = {
-        inherit plan;
+        inherit (group.inputs) plan;
         inherit (group) graph dependencies;
       };
     } ''
@@ -117,6 +123,7 @@
     name = "${member}-${version}";
   in
     dynamic graphs.release name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
+  members = lib.mapAttrs' member memberManifests;
   member = path: cargo: let
     pkg = cargo.package;
     inherit (pkg) name;
@@ -138,7 +145,8 @@
         ) "${name}-tests-${version}" ["tests" name];
       });
 in
-  lib.mapAttrs (profile: group: {log = select group "baseline-${profile}.log" ["logs" profile];}) graphs
+  lib.mapAttrs (profile: group: {log = select group (lib.strings.sanitizeDerivationName "baseline-${profile}.log") ["logs" profile];}) graphs
   // {
-    members = lib.mapAttrs' member memberManifests;
+    featureBinaries = lib.mapAttrs (profile: {name, ...}: select graphs.${profile} "${name}-tests-${members.${name}.build.version}" ["tests" profile]) featurePlans;
+    inherit members;
   }

@@ -31,6 +31,9 @@ struct Args {
     #[arg(long, value_name = "CRATE")]
     perf: Vec<String>,
 
+    #[arg(long, value_name = "CRATE:FEATURE,...")]
+    feature_set: Vec<String>,
+
     /// Prints the directory of a package in a git checkout.
     #[arg(long, num_args = 2, value_names = ["NAME", "CHECKOUT"], conflicts_with_all = ["files", "plan"])]
     find_package: Option<Vec<String>>,
@@ -53,7 +56,12 @@ fn main() -> io::Result<()> {
     if args.plan {
         println!(
             "{}",
-            lock::plan(&std::env::current_dir()?, sources.as_ref(), &args.perf)?
+            lock::plan(
+                &std::env::current_dir()?,
+                sources.as_ref(),
+                &args.perf,
+                &args.feature_set
+            )?
         );
         return Ok(());
     }
@@ -81,7 +89,13 @@ fn main() -> io::Result<()> {
             .as_deref()
             .zip(args.inputs.as_deref())
             .filter(|_| root == cwd);
-        match lock::update(&root, sources.as_ref(), &args.perf, snapshot)? {
+        match lock::update(
+            &root,
+            sources.as_ref(),
+            &args.perf,
+            &args.feature_set,
+            snapshot,
+        )? {
             lock::Outcome::Unchanged => {}
             lock::Outcome::Written => println!("wrote {}", root.join(lock::FILE).display()),
         }

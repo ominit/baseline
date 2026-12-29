@@ -101,6 +101,7 @@ export def test-check [old: oneof<record, nothing>, new: oneof<record, nothing>]
     let keys = changed $old.env $new.env
     let reasons = [
         (if $old.bundle != $new.bundle { "test bundle changed" })
+        (if $old.features? != $new.features? { "feature test bundles changed" })
         (if ($keys | is-not-empty) { $"test environment: ($keys | str join ', ')" })
         (if $old.inputs != $new.inputs { "test inputs changed" })
         (if $old.vm != $new.vm { if $new.vm { "test VM enabled" } else { "test VM disabled" } })

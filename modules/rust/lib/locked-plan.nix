@@ -5,6 +5,7 @@
   cargoConfig,
   rustToolchain,
   perf,
+  featureSets,
 }: let
   hash = value: builtins.hashString "sha256" (builtins.toJSON value);
   inputs =
@@ -14,6 +15,9 @@
       "Cargo.lock" = builtins.hashFile "sha256" (root + "/Cargo.lock");
       "rust-toolchain.toml" = rustToolchain.version;
       "performance tests" = perf;
+    }
+    // lib.optionalAttrs (featureSets != {}) {
+      "extra test feature sets" = builtins.attrNames featureSets;
     }
     // lib.optionalAttrs (cargoConfig.plan != {}) {
       ${cargoConfig.path} = hash cargoConfig.plan;

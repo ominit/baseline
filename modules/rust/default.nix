@@ -124,6 +124,11 @@ in {
                   defaultText = lib.literalExpression "!config.perf";
                   description = "Whether `nix run .#fuzz` includes the crate when run without --crate.";
                 };
+                extraFeatureSets = lib.mkOption {
+                  type = lib.types.listOf (lib.types.nonEmptyListOf lib.types.nonEmptyStr);
+                  default = [];
+                  description = "Additional sets of features to test on this crate with its defaults enabled.";
+                };
                 perf = lib.mkOption {
                   type = lib.types.bool;
                   default = false;

@@ -178,6 +178,14 @@ in {
     lib.optionals (lib.count hasDoctests memberPaths > 1)
     (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));
   packageName = path: packages.${path}.package.name;
+  featureNames = path: let
+    cargo = packages.${path};
+    explicit = cargo.features or {};
+    hidden = lib.concatLists (builtins.attrValues explicit);
+    implicit = table:
+      builtins.attrNames (lib.filterAttrs (name: dep: dep.optional or false && !(builtins.elem "dep:${name}" hidden)) table);
+  in
+    builtins.attrNames explicit ++ lib.concatMap implicit ((import ./dependency-tables.nix).all cargo);
   code = toSource code;
   clippy = toSource (code ++ map (file: optional (root + "/${file}")) [".clippy.toml" "clippy.toml"]);
 

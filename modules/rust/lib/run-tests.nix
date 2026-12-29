@@ -33,18 +33,40 @@
         CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml")
     }
   '';
-in {
-  runTests = pkgs.writeShellScript "baseline-run-tests" ''
+  skipSeen = ''
+    if [[ -v seen[''${test##*/}] ]]; then continue; fi
+    seen[''${test##*/}]=1
+  '';
+  runBundle = skip: ''
     ${prepare}
     shopt -s nullglob
     tests=("$binaries"/tests/*)
     ${jq} -e --args 'keys == ($ARGS.positional | sort) or error("tests.json does not match the test binaries")' \
       -- "''${tests[@]##*/}" < "$binaries/tests.json" > /dev/null
     for test in "''${tests[@]}"; do
-      load_env "''${test##*/}"
+      ${skip}load_env "''${test##*/}"
       "''${test_env[@]}" "$test"
     done
   '';
+in {
+  runTests = extra:
+    pkgs.writeShellScript "baseline-run-tests" (
+      if extra == {}
+      then runBundle ""
+      else ''
+        set -euo pipefail
+        declare -A seen
+        run_bundle() {
+          ${runBundle skipSeen}
+        }
+        run_bundle "$1"
+        ${lib.concatStrings (lib.mapAttrsToList (profile: bundle: ''
+            echo ${lib.escapeShellArg "Testing ${profile}"}
+            run_bundle ${bundle}
+          '')
+          extra)}
+      ''
+    );
 
   timeTest = pkgs.writeShellScript "baseline-time-test" ''
     stat=(${lib.getExe pkgs.perf} stat --no-big-num --hybrid-merge)

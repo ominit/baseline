@@ -54,7 +54,9 @@ let
   paths = lib.mapAttrs (_: drv: drv.drvPath);
   member = builtins.getEnv "member";
   built =
-    if release
+    if units.featureBinaries ? ${profile}
+    then {${profile}.testBinaries = units.featureBinaries.${profile};}
+    else if release
     then units.members
     else lib.filterAttrs (_: pkg: pkg.testProfile or null == profile) units.members;
 in

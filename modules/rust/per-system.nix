@@ -14,13 +14,14 @@
     inherit lib locked;
     rust = config.baseline.rust;
     members = builtins.attrNames testMembers;
-    candidates = map cargoSources.packageName (builtins.filter cargoSources.hasTests (
-      if dynamic
-      then memberPaths
-      else localPaths
-    ));
+    candidates = lib.listToAttrs (map (path: lib.nameValuePair (cargoSources.packageName path) (cargoSources.featureNames path)) testPaths);
   };
-  inherit (settings) tests perf;
+  testPaths = builtins.filter cargoSources.hasTests (
+    if dynamic
+    then memberPaths
+    else localPaths
+  );
+  inherit (settings) tests perf featureSets;
   rustBin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
   rustToolchain = rustBin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   withMold = stdenv:
@@ -34,7 +35,7 @@
   localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
 
   lockedPlan = import ./lib/locked-plan.nix {
-    inherit lib root cargoSources cargoConfig rustToolchain perf;
+    inherit lib root cargoSources cargoConfig rustToolchain perf featureSets;
   };
   inherit (lockedPlan) stale;
   data =
@@ -64,10 +65,19 @@
     inherit (pkgs) runCommand;
     denySettings = cfg.deny.settings;
   };
-  plan = import ./lib/plan.nix {
-    inherit lib pkgs rustToolchain lockSources planner perf;
-    source = cargoSources.plan;
-  };
+  makePlan = args:
+    import ./lib/plan.nix ({
+        inherit lib pkgs rustToolchain lockSources planner;
+        source = cargoSources.plan;
+      }
+      // args);
+  plan = makePlan {inherit perf;};
+  featurePlans =
+    lib.mapAttrs (profile: set: {
+      inherit (set) name;
+      plan = makePlan {featureSets = [profile];};
+    })
+    featureSets;
 
   inputsOf = name: let
     crate = settings.crates.${name} or {};
@@ -96,7 +106,7 @@
     cores = 2;
     memSize = 2048;
   };
-  vmTest = import ./lib/vm-test.nix {inherit pkgs runTests vm;};
+  vmTest = import ./lib/vm-test.nix {inherit pkgs vm;};
 
   bootstrap = import ./lib/bootstrap.nix {
     inherit lib pkgs dynamic;
@@ -147,7 +157,7 @@
     if dynamic
     then
       import ./lib/dynamic.nix {
-        inherit lib pkgs root localPaths locked plan unitInputs;
+        inherit lib pkgs root localPaths locked plan featurePlans unitInputs;
         inherit (inputs) nixpkgs;
         inherit (cargoSources) memberManifests doctestScripts hasDoctests hasTests;
         inherit (git) checkouts;
@@ -160,9 +170,17 @@
 
   hasDoctests = profile:
     if dynamic
-    then ''${lib.getExe pkgs.jq} -e '.${profile}.units | keys | any(endswith(" doctest"))' ${plan} > /dev/null''
+    then ''${lib.getExe pkgs.jq} -e --arg profile ${lib.escapeShellArg profile} '.[$profile].units | keys | any(endswith(" doctest"))' ${featurePlans.${profile}.plan or plan} > /dev/null''
     else lib.boolToString (lib.any (lib.hasSuffix " doctest") (builtins.attrNames data.${profile}.units));
-  perfPackages = lib.concatMapStringsSep " " (name: "--package ${name}") perf;
+  cargoTests = profile: args: let
+    command = "run_cargo ${lib.escapeShellArg profile} test ${lib.escapeShellArgs args}";
+  in ''
+    ${lib.optionalString (profile != "test") ''rm -rf "$CARGO_TARGET_DIR"''}
+    ${command} --no-run -vv
+    if ${hasDoctests profile}; then
+      ${command} --doc -vv -- --list
+    fi
+  '';
   cargoCommands = mkCargoCheck {
     name = "cargo-commands";
     native = allInputs;
@@ -175,17 +193,9 @@
         cargo "$@" >> "$log" 2>&1 || (cat "$log"; exit 1)
       }
       run_cargo release build --release --workspace -vv
-      run_cargo test test --workspace --no-run -vv
-      if ${hasDoctests "test"}; then
-        run_cargo test test --workspace --doc -vv -- --list
-      fi
-      ${lib.optionalString (perf != []) ''
-        rm -r "$CARGO_TARGET_DIR"
-        run_cargo perf test --release ${perfPackages} --no-run -vv
-        if ${hasDoctests "perf"}; then
-          run_cargo perf test --release ${perfPackages} --doc -vv -- --list
-        fi
-      ''}
+      ${cargoTests "test" ["--workspace"]}
+      ${lib.optionalString (perf != []) (cargoTests "perf" (["--release"] ++ lib.concatMap (name: ["--package" name]) perf))}
+      ${lib.concatStrings (lib.mapAttrsToList (profile: set: cargoTests profile ["--package" set.name "--features" set.flags]) featureSets)}
     '';
   };
 
@@ -201,26 +211,28 @@
   testMembers = lib.filterAttrs (_: member: member ? testBinaries) units.members;
   testBinaries = builtins.seq tests (lib.mapAttrs (_: member: member.testBinaries) testMembers);
 
-  guests =
-    lib.mapAttrs (name: binaries:
-      vmTest {
-        name = "test-${name}";
-        inherit binaries;
-        inherit (testSettings name) inputs env;
-      })
-    testBinaries;
+  guest = name: runner:
+    vmTest {
+      name = "test-${name}";
+      binaries = testBinaries.${name};
+      runTests = runner;
+      inherit (testSettings name) inputs env;
+    };
+  guests = lib.mapAttrs (name: _: guest name (runTests {})) testBinaries;
 
   mkTestCheck = name: binaries: let
     test = testSettings name;
+    extra = lib.filterAttrs (profile: _: featureSets.${profile}.name == name) units.featureBinaries;
+    runner = runTests extra;
     check =
       if test.vm
-      then guests.${name}.check
+      then (guest name runner).check
       else
         pkgs.runCommand "test-${name}" {
           nativeBuildInputs = test.inputs;
           inherit (test) env;
         } ''
-          ${runTests} ${binaries}
+          ${runner} ${binaries}
           touch "$out"
         '';
   in
@@ -255,7 +267,14 @@ in {
         release = units.release.log;
         test = units.test.log;
       }
-      // lib.optionalAttrs (perf != []) {perf = units.perf.log;};
+      // lib.optionalAttrs (perf != []) {perf = units.perf.log;}
+      // lib.mapAttrs (profile: set:
+        units.${profile}.log
+        // {
+          member = set.name;
+          bundle = units.featureBinaries.${profile};
+        })
+      featureSets;
     rust = {
       toolchain = rustToolchain;
       inherit rustBin;
@@ -310,7 +329,8 @@ in {
             "--workspace=${cargoSources.plan}"
             "--inputs=${builtins.toFile "plan-inputs.json" (builtins.toJSON lockedPlan.inputs)}"
           ]
-          ++ map (name: "--perf=${name}") perf;
+          ++ map (name: "--perf=${name}") perf
+          ++ map (profile: "--feature-set=${profile}") (builtins.attrNames featureSets);
         includes = ["*.rs" ".cargo/config" ".cargo/config.toml" "Cargo.lock" "Cargo.toml" "baseline.lock" "flake.lock" "rust-toolchain" "rust-toolchain.toml"];
       };
     };

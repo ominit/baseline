@@ -323,7 +323,41 @@ fn perf_graph(cargo: &Cargo, metadata: &Value, perf: &[String]) -> io::Result<Op
     unit_graph(cargo, &args).map(Some)
 }
 
-pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Result<Value> {
+fn feature_graph(cargo: &Cargo, metadata: &Value, set: &str) -> io::Result<Value> {
+    let (name, features) = set
+        .split_once(':')
+        .ok_or_else(|| invalid(format!("expected CRATE:FEATURE,..., got {set}")))?;
+    let array = |name: &str| metadata[name].as_array().into_iter().flatten();
+    let package = array("packages")
+        .find(|package| {
+            package["name"] == name
+                && array("workspace_members").any(|member| *member == package["id"])
+        })
+        .ok_or_else(|| invalid(format!("no workspace member {name}")))?;
+    for feature in features.split(',') {
+        if package["features"].get(feature).is_none() {
+            return Err(invalid(format!("{name} has no feature {feature:?}")));
+        }
+    }
+    unit_graph(
+        cargo,
+        &[
+            "test",
+            "--no-run",
+            "--package",
+            package["id"].as_str().unwrap_or_default(),
+            "--features",
+            features,
+        ],
+    )
+}
+
+pub fn plan(
+    root: &Path,
+    sources: Option<&Sources>,
+    perf: &[String],
+    feature_sets: &[String],
+) -> io::Result<Value> {
     let host = host(root)?;
     if host != HOST {
         return Err(invalid(format!(
@@ -358,6 +392,9 @@ pub fn plan(root: &Path, sources: Option<&Sources>, perf: &[String]) -> io::Resu
         .collect::<io::Result<Vec<_>>>()?;
     if let Some(graph) = perf_graph(cargo, &metadata, perf)? {
         graphs.push((PERF, graph));
+    }
+    for set in feature_sets {
+        graphs.push((set, feature_graph(cargo, &metadata, set)?));
     }
     let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
@@ -403,6 +440,7 @@ pub fn update(
     root: &Path,
     sources: Option<&Sources>,
     perf: &[String],
+    feature_sets: &[String],
     snapshot: Option<(&Path, &Path)>,
 ) -> io::Result<Outcome> {
     let workspace = snapshot.map_or(root, |(workspace, _)| workspace);
@@ -414,7 +452,7 @@ pub fn update(
         Err(error) => return Err(error),
     };
 
-    let mut data = plan(workspace, sources, perf)?;
+    let mut data = plan(workspace, sources, perf, feature_sets)?;
     if let Some((_, inputs)) = snapshot {
         data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;
     }
@@ -457,7 +495,7 @@ fn render(data: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|(name, value)| {
-            let levels = if name == PERF || GRAPHS.iter().any(|(graph, _)| graph == name) {
+            let levels = if value.get("units").is_some() && value.get("roots").is_some() {
                 2
             } else {
                 1

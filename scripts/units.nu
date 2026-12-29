@@ -23,7 +23,12 @@ export def rebuilds [project: string, link: path, --bundles]: nothing -> record 
     if not $bundles {
         let checks = $report.testChecks | items {|name check|
             let bundle = if $report.usesLock { $check.wrapper } else { $graphs.tests | get -o $name }
-            if $bundle != null { [$"test-($name)" ($check | insert bundle $bundle)] }
+            if $bundle != null {
+                let features = if $report.usesLock { $check.features } else {
+                    $check.features | items {|profile _| [$profile ($graphs.tests | get $profile)] } | into record
+                }
+                [$"test-($name)" ($check | update features $features | insert bundle $bundle)]
+            }
         } | into record
         return ($units | insert "test checks" $checks)
     }
@@ -53,7 +58,8 @@ export def generated [dir: path]: nothing -> record {
 export def compare [project: string, compare: path, --members: list<string>]: nothing -> record<ok: bool, report: string> {
     let profiles = nix eval --json --impure --file $file --argstr project $project profiles | from json
     let bundles = $members | default [] | each { $"bundles.($in)" }
-    let build = nix build --no-link --json --impure --file $file --argstr project $project cargo ...$profiles ...$bundles | complete
+    let attrs = $profiles | each { $'"($in)"' }
+    let build = nix build --no-link --json --impure --file $file --argstr project $project cargo ...$attrs ...$bundles | complete
     if $build.exit_code != 0 {
         return {ok: false report: $build.stderr}
     }

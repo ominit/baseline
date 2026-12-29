@@ -1,0 +1,134 @@
+#!/usr/bin/env nu
+
+use std/assert
+use project.nu
+use units.nu
+
+const toolchain = path self ../rust-toolchain.toml
+const check = ".#checks.x86_64-linux.test-example"
+
+def fixture [baseline: path, --dynamic] {
+    cp $toolchain rust-toolchain.toml
+    '{
+  outputs = inputs:
+    inputs.baseline.lib.mkFlake {inherit inputs;} {
+      systems = ["x86_64-linux"];
+      baseline.rust.enable = true;
+      perSystem = {baseline, ...}: {
+        packages = baseline.crates;
+        baseline.rust.tests.example.env.PROBE = "ok";
+      };
+    };
+  inputs = {
+    baseline.url = "path:BASELINE";
+    nixpkgs.follows = "baseline/nixpkgs";
+  };
+}
+' | str replace BASELINE $baseline | save flake.nix
+    if $dynamic { project enable-dynamic }
+    nix flake lock $"path:($env.PWD)" --output-lock-file flake.lock
+
+    {workspace: {members: [example helper], resolver: "3"}} | save Cargo.toml
+    for name in [example helper] {
+        mkdir $"($name)/src"
+        {package: {name: $name, version: "0.1.0", edition: "2024"}} | save $"($name)/Cargo.toml"
+    }
+    '[features]
+fast = []
+' | save -a helper/Cargo.toml
+    'pub fn fast() -> bool { cfg!(feature = "fast") }
+#[test] fn defaults() { assert!(!fast()); }
+' | save helper/src/lib.rs
+    '[dependencies]
+helper = { path = "../helper" }
+
+[features]
+default = ["base"]
+base = []
+a = ["helper/fast"]
+"b.c" = []
+
+[[test]]
+name = "gated"
+required-features = ["a", "b.c"]
+' | save -a example/Cargo.toml
+    '#[test]
+fn config() {
+    assert!(cfg!(feature = "base"));
+    assert_eq!(std::env::var("PROBE").unwrap(), "ok");
+    assert_eq!(helper::fast(), cfg!(feature = "a"));
+    std::fs::File::create_new("scratch").unwrap();
+}
+' | save example/src/lib.rs
+    mkdir example/tests
+    '#[test] fn both() { assert!(helper::fast()); }' | save example/tests/gated.rs
+    project relock
+}
+
+def paths [] {
+    nix eval --json --impure --expr 'let
+      flake = builtins.getFlake ("path:" + builtins.getEnv "PWD");
+      checks = flake.checks.x86_64-linux;
+    in {
+      release = flake.packages.x86_64-linux.example.drvPath;
+      helper = checks.test-helper.drvPath;
+      fuzz = flake.apps.x86_64-linux.fuzz.program;
+      test = checks.test-example.drvPath;
+    }' | from json
+}
+
+def test [tmp: path, compare: path, --dynamic] {
+    let original = paths
+    let flake = open --raw flake.nix
+    let configure = {|sets|
+        $flake | str replace 'packages = baseline.crates;' $"packages = baseline.crates; baseline.rust.tests.example.extraFeatureSets = ($sets);" | save -f flake.nix
+    }
+    do $configure '[["typo"]]'
+    let bad = nix eval --raw $"($check).drvPath" | complete
+    assert ($bad.exit_code != 0 and ($bad.stderr | str contains 'has no feature "typo"')) $bad.stderr
+
+    do $configure '[["a" "base"] ["a"] ["b.c"] ["b.c" "a"] ["a" "b.c" "a"]]'
+    if not $dynamic {
+        let stale = nix eval --raw $"($check).drvPath" | complete
+        assert ($stale.exit_code != 0 and ($stale.stderr | str contains 'extra test feature sets')) $stale.stderr
+        project write-lock
+    }
+    let updated = paths
+    assert equal ($original | reject test) ($updated | reject test)
+    assert ($original.test != $updated.test)
+    nix build --no-link $check .#checks.x86_64-linux.test-helper
+    let log = nix log $check
+    assert equal ($log | lines | where $it =~ 'test config \.\.\. ok' | length) 4
+    assert equal ($log | lines | where $it =~ 'test both \.\.\. ok' | length) 1
+    let project = $"path:($env.PWD)"
+    let commands = units compare $project $compare
+    assert $commands.ok $commands.report
+    let report = units rebuilds $project ($tmp | path join report)
+    assert equal ($report."test checks".test-example.features | columns | length) 4
+    assert equal $report."example:a"."example lib test" $report."example:a,base"."example lib test"
+    assert ($report."example:a"."helper lib" != $report."example:b.c"."helper lib")
+    assert equal $report."example:a"."helper lib" $report."example:a,b.c"."helper lib"
+
+    '#[test] fn broken() { panic!("gated test ran"); }' | save -f example/tests/gated.rs
+    let failed = nix build --no-link $check -L | complete
+    assert ($failed.exit_code != 0 and ($failed.stderr | str contains 'gated test ran')) $failed.stderr
+    nix build --no-link .#checks.x86_64-linux.test-helper
+}
+
+def main [--dynamic] {
+    let root = $env.FILE_PWD | path dirname
+    cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-compare
+    let tmp = mktemp -d
+    try {
+        let baseline = with-env {TMPDIR: $tmp} { project snapshot $root }
+        mkdir ($tmp | path join workspace)
+        do {
+            cd ($tmp | path join workspace)
+            $env.NIX_CONFIG = ($env.NIX_CONFIG? | default '') + "\nallow-import-from-derivation = false"
+            fixture $baseline --dynamic=$dynamic
+            test $tmp ($root | path join target release baseline-compare) --dynamic=$dynamic
+        }
+    } finally {
+        rm -rf $tmp
+    }
+}

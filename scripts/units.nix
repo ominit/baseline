@@ -38,6 +38,8 @@
   config = outputs.allSystems.${system};
   inherit (config.baseline) unitLogs;
   inherit (config) checks;
+  inherit (locked.inputs.nixpkgs) lib;
+  features = builtins.mapAttrs (_: log: log.bundle) (removeAttrs unitLogs ["release" "cargo" "test" "perf"]);
   paths = builtins.mapAttrs (_: drv: drv.drvPath);
 in
   unitLogs
@@ -62,6 +64,7 @@ in
           in {
             check = checks."test-${name}".drvPath;
             wrapper = bundle.drvPath;
+            features = paths (lib.filterAttrs (profile: _: unitLogs.${profile}.member == name) features);
             env = builtins.mapAttrs (_: builtins.hashString "sha256") (settings.env or {});
             inputs = map toString (settings.inputs or []);
             vm = settings.vm or false;
@@ -73,7 +76,7 @@ in
       // {
         wrappers = {
           packages = paths config.baseline.crates;
-          tests = paths config.baseline.testBinaries;
+          tests = paths (config.baseline.testBinaries // features);
         };
       };
     drvs = {

@@ -5,7 +5,8 @@
   rustToolchain,
   lockSources,
   planner,
-  perf,
+  perf ? [],
+  featureSets ? [],
 }:
 pkgs.runCommand "baseline-plan.json" {
   __contentAddressed = true;
@@ -14,5 +15,8 @@ pkgs.runCommand "baseline-plan.json" {
 } ''
   export HOME=$TMPDIR
   cd ${source}
-  ${lib.getExe planner} --plan ${lib.cli.toCommandLineShellGNU {} {inherit perf;}} > "$out"
+  ${lib.getExe planner} --plan ${lib.cli.toCommandLineShellGNU {} {
+    inherit perf;
+    feature-set = featureSets;
+  }} > "$out"
 ''

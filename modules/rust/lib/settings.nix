@@ -13,6 +13,18 @@
     then values
     else throw "baseline: baseline.rust.${option}.${name} is set, but ${reason name}.";
   validateTests = names: validateNames "tests" names (name: "there is no test target for ${name}");
+  names = builtins.attrNames candidates;
+  configured = validateTests names (lib.filterAttrs (_: test: test.extraFeatureSets != []) rust.tests);
+  featureSets = lib.listToAttrs (lib.concatLists (lib.mapAttrsToList (name: test:
+      map (features: let
+        unknown = lib.subtractLists candidates.${name} features;
+        flags = lib.concatStringsSep "," (lib.sort builtins.lessThan (lib.unique features));
+      in
+        if unknown != []
+        then throw "baseline: baseline.rust.tests.${name}.extraFeatureSets: ${name} has no feature ${builtins.toJSON (builtins.head unknown)}"
+        else lib.nameValuePair "${name}:${flags}" {inherit name flags;})
+      test.extraFeatureSets)
+    configured));
   crates = validateNames "crates" (map (pkg: pkg.name) locked) (name: "Cargo.lock has no package named ${name}") rust.crates;
   patched = lib.findFirst (pkg: !(pkg ? source) && (crates.${pkg.name}.patch or "") != "") null locked;
 in
@@ -21,6 +33,7 @@ in
   else
     rust
     // {
-      tests = validateTests members rust.tests;
-      perf = builtins.attrNames (validateTests candidates (lib.filterAttrs (_: test: test.perf) rust.tests));
+      inherit featureSets;
+      tests = builtins.seq featureSets (validateTests members rust.tests);
+      perf = builtins.attrNames (validateTests names (lib.filterAttrs (_: test: test.perf) rust.tests));
     }

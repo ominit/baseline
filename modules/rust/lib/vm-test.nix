@@ -1,6 +1,5 @@
 {
   pkgs,
-  runTests,
   vm,
 }: let
   inherit (pkgs) lib;
@@ -9,6 +8,7 @@ in
   {
     name,
     binaries,
+    runTests,
     inputs,
     env,
   }: let
