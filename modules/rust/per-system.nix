@@ -275,6 +275,24 @@ in {
     };
   };
 
+  treefmt.programs.rustfmt = let
+    rustfmt = rustToolchain.availableComponents.rustfmt or null;
+    memberEditions = lib.unique (map (path: (lib.importTOML (root + "/${path}/Cargo.toml")).package.edition or "2015") memberPaths);
+    edition =
+      manifest.workspace.package.edition or manifest.package.edition or (
+        if builtins.length memberEditions == 1
+        then builtins.head memberEditions
+        else null
+      );
+  in
+    lib.mkIf config.treefmt.programs.rustfmt.enable {
+      edition = lib.mkIf (edition != null) (lib.mkDefault edition);
+      package = lib.mkDefault (
+        if rustfmt != null && builtins.elem rustfmt.outPath rustToolchain.paths
+        then rustfmt
+        else throw "baseline: add rustfmt to the components in rust-toolchain.toml or set baseline.formatters.rust.enable = false"
+      );
+    };
   treefmt.settings =
     if dynamic
     then
