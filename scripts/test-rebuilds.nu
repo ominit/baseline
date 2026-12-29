@@ -3,6 +3,7 @@
 use std/assert
 use perf.nu
 use project.nu
+use rebuilds/explain.nu
 
 const command = path self rebuilds.nu
 
@@ -16,6 +17,18 @@ def report [revision: string = "HEAD"] {
     assert ($result.exit_code == 0) $result.stderr
     print $result.stdout
     $result.stdout
+}
+
+def test-check-source [tmp: path] {
+    let old = $tmp | path join old-source
+    let new = $tmp | path join new-source
+    let advisory = $tmp | path join advisory-source
+    mkdir $old $new $advisory
+    'fn probe() {}' | save ($new | path join lib.rs)
+    let deny = {|src| {env: {src: $src} sources: [$advisory $src] drvs: []} }
+    let changes = [{group: checks key: deny before: old after: new}]
+    let causes = explain causes $changes {old: (do $deny $old) new: (do $deny $new)}
+    assert equal $causes.reason ["source: lib.rs"]
 }
 
 def test [--dynamic] {
@@ -93,6 +106,7 @@ def main [--dynamic] {
     cargo build --release --quiet --manifest-path ($root | path join Cargo.toml) --package baseline-gen
     let tmp = mktemp -d
     try {
+        test-check-source $tmp
         let dir = $tmp | path join project
         project generate ($root | path join target release) $baseline $dir 0 10 --dynamic=$dynamic
         do {

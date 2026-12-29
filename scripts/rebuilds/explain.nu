@@ -15,6 +15,7 @@ def difference [old: list<string>, new: list<string>] {
 }
 
 def source-input [drv: record, drvs: record] {
+    if $drv.env.src? in $drv.sources { return {tree: $drv.env.src manifest: null} }
     let input = $drv.drvs | where { $in =~ '/[a-z0-9]{32}-(deny-|dependencies-)?source\.drv$' } | get -o 0
     let source = if $input == null { $drv } else { $drvs | get $input }
     {
