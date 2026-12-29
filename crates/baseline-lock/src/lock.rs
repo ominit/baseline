@@ -135,8 +135,15 @@ fn cargo_command() -> Command {
 
 struct Cargo<'a> {
     root: &'a Path,
-    sources: Option<&'a Sources>,
-    home: Option<tempfile::TempDir>,
+    source: CargoSource<'a>,
+}
+
+enum CargoSource<'a> {
+    Cached(Option<&'a Path>),
+    Vendored {
+        config: &'a Path,
+        scratch: tempfile::TempDir,
+    },
 }
 
 impl Cargo<'_> {
@@ -147,14 +154,19 @@ impl Cargo<'_> {
             .envs(env.iter().copied())
             .args(args)
             .arg("--locked");
-        if let Some(home) = &self.home {
-            command.env("CARGO_HOME", home.path());
-        }
-        if let Some(sources) = self.sources {
-            command
-                .arg("--offline")
-                .arg("--config")
-                .arg(&sources.config);
+        match &self.source {
+            CargoSource::Cached(None) => {}
+            CargoSource::Cached(Some(home)) => {
+                command.env("CARGO_HOME", home);
+            }
+            CargoSource::Vendored { config, scratch } => {
+                command
+                    .env("CARGO_HOME", scratch.path())
+                    .env("CARGO_TARGET_DIR", scratch.path())
+                    .arg("--offline")
+                    .arg("--config")
+                    .arg(config);
+            }
         }
         let stdout = run(&mut command)?;
         serde_json::from_slice(&stdout).map_err(|error| invalid(format!("{command:?}: {error}")))
@@ -367,15 +379,22 @@ pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io
             "baseline plans builds for {HOST}, which cannot be worked out on {host}"
         )));
     }
-    let cargo = &Cargo {
-        root,
-        sources,
-        home: if sources.is_none() {
-            home::isolated()?
-        } else {
-            None
-        },
+    let home = if sources.is_none() {
+        home::isolated()?
+    } else {
+        None
     };
+    let worker = || -> io::Result<Cargo<'_>> {
+        let source = match sources {
+            Some(sources) => CargoSource::Vendored {
+                config: &sources.config,
+                scratch: tempfile::tempdir()?,
+            },
+            None => CargoSource::Cached(home.as_ref().map(tempfile::TempDir::path)),
+        };
+        Ok(Cargo { root, source })
+    };
+    let cargo = &worker()?;
     let metadata = || {
         cargo.json(
             &["metadata", "--format-version", "1", "--all-features"],
@@ -386,8 +405,8 @@ pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io
     let (metadata, features) = match selection {
         Graphs::Workspace { perf, features } => {
             let metadata = thread::scope(|scope| -> io::Result<Value> {
-                let jobs =
-                    GRAPHS.map(|(name, args)| (name, scope.spawn(move || unit_graph(cargo, args))));
+                let jobs = GRAPHS
+                    .map(|(name, args)| (name, scope.spawn(move || unit_graph(&worker()?, args))));
                 let metadata = metadata()?;
                 for (name, job) in jobs {
                     graphs.push((name, job.join().expect("no panic")?));
