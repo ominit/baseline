@@ -355,7 +355,8 @@ fn config(rng: &mut Rng) -> Config {
     }
 }
 
-pub fn generate(rng: &mut Rng, count: usize) -> Workspace {
+pub fn generate(seed: u64, count: usize) -> Workspace {
+    let rng = &mut Rng(seed);
     let mut members: Vec<Member> = Vec::with_capacity(count);
     let mut workspace_deps = BTreeMap::new();
     for index in 0..count {

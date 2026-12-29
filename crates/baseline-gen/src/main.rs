@@ -1,18 +1,10 @@
-mod audit;
-mod construct;
-mod generate;
-mod render;
-mod resolve;
-mod rng;
-mod workspace;
-
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::construct::Construct;
+use baseline_gen::{Construct, audit, generate, write};
 
 #[derive(Parser)]
 struct Args {
@@ -61,11 +53,11 @@ fn main() -> io::Result<ExitCode> {
             baseline,
             out,
         } => {
-            let workspace = generate::generate(&mut rng::Rng(seed), crates);
-            render::write(&out, &workspace, &baseline)?;
+            let workspace = generate(seed, crates);
+            write(&out, &workspace, &baseline)?;
         }
         Command::Audit { root } => {
-            let report = audit::audit(&root)?;
+            let report = audit(&root)?;
             for construct in &report.constructs {
                 println!("uses {construct:?}: {}", construct.describe());
             }

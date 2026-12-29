@@ -5,14 +5,13 @@ use super::audit;
 use crate::construct::Construct;
 use crate::generate::generate;
 use crate::render;
-use crate::rng::Rng;
 
 #[test]
 fn generated_workspaces_use_every_generated_construct_and_nothing_else() {
     let mut seen = BTreeSet::new();
     for seed in 0..40 {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let workspace = generate(&mut Rng(seed), 12);
+        let workspace = generate(seed, 12);
         render::write(dir.path(), &workspace, "github:example/baseline").expect("written");
         let report = audit(dir.path()).expect("audited");
         assert_eq!(report.unsupported, Vec::<String>::new(), "seed {seed}");
