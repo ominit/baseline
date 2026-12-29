@@ -25,7 +25,14 @@ def main [] {
     try {
         do {
             cd $tmp
-            flake $baseline 'baseline.formatters.rust.enable = true;'
+            flake $baseline 'baseline.formatters.rust.enable = true;
+      baseline.formatters.just.enable = true;
+      debug = true;'
+            mkdir tools/tasks
+            let recipes = [jUsTfIlE tools/tasks/JUSTFILE tools/tasks/.JustFile tools/tasks/build.JuSt tools/tasks/test.jUSTfILE]
+            for file in $recipes {
+                "test:\n  echo hi\n" | save $file
+            }
             "{
   lib,
   unused,
@@ -40,7 +47,23 @@ lib.id 1
             nix run $formatter -- --no-cache
             assert ((open --raw module.nix) == "{lib, ...}:\nlib.id 1\n")
             assert ((open --raw main.rs) == "fn main() {}\n")
+            let root = $"path:($tmp)#allSystems.x86_64-linux.treefmt.projectRoot"
+            let source = nix eval --raw $root
+            for file in $recipes {
+                assert ((open --raw $file) == "test:\n    echo hi\n") $file
+                assert ((open --raw ($source | path join $file)) == (open --raw $file)) $file
+            }
             nix build --no-link $check
+            let drv = nix eval --raw $"($check).drvPath"
+            'unrelated' | save tools/tasks/notes.txt
+            assert ((nix eval --raw $"($check).drvPath") == $drv)
+            "test:\n  echo changed\n" | save -f tools/tasks/build.JuSt
+            assert ((nix eval --raw $"($check).drvPath") != $drv)
+
+            flake $baseline 'baseline.formatters.just.enable = true;
+      perSystem.treefmt.settings.formatter.just.includes = ["recipe[0-9]"];
+      debug = true;'
+            assert ((nix eval --raw $root | path join tools/tasks/notes.txt) | path exists)
 
             let rust = 'baseline.rust.enable = true;
       baseline.rust.dynamicDerivations.enable = true;
