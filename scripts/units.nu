@@ -22,8 +22,8 @@ export def rebuilds [project: string, link: path, --bundles]: nothing -> record 
     let units = $graphs | reject -o packages tests | insert checks $report.checks
     if not $bundles {
         let checks = $report.testChecks | items {|name check|
-            let bundle = if $report.usesLock { $check.wrapper } else { $graphs.tests | get $name }
-            [$"test-($name)" ($check | insert bundle $bundle)]
+            let bundle = if $report.usesLock { $check.wrapper } else { $graphs.tests | get -o $name }
+            if $bundle != null { [$"test-($name)" ($check | insert bundle $bundle)] }
         } | into record
         return ($units | insert "test checks" $checks)
     }

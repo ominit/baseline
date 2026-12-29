@@ -85,6 +85,26 @@ def test [tmp: path, --dynamic] {
         let result = nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | complete
         assert ($result.exit_code != 0 and ($result.stderr | str contains 'there is no test target for silent')) $result.stderr
     }
+    $flake | save -f flake.nix
+}
+
+def gated-test [tmp: path] {
+    let manifest = open silent/Cargo.toml
+    | update test [{name: optout, required-features: [extra]}]
+    | insert features {extra: []}
+    '#[test] fn check() {}' | save -f silent/tests/optout.rs
+    for enabled in [false true] {
+        let defaults = if $enabled { [extra] } else { [] }
+        $manifest | insert features.default $defaults | save -f silent/Cargo.toml
+        project relock
+        let report = units rebuilds $"path:($env.PWD)" ($tmp | path join report)
+        assert equal ('test-silent' in $report."test checks") $enabled
+        if $enabled {
+            nix build --no-link .#checks.x86_64-linux.test-silent
+        } else {
+            nix build --no-link .#checks.x86_64-linux.test-extra
+        }
+    }
 }
 
 def main [--dynamic] {
@@ -98,6 +118,7 @@ def main [--dynamic] {
             $env.NIX_CONFIG = ($env.NIX_CONFIG? | default '') + "\nallow-import-from-derivation = false"
             fixture $baseline --dynamic=$dynamic
             test $tmp --dynamic=$dynamic
+            gated-test $tmp
         }
     } finally {
         rm -rf $tmp
