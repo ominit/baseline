@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use baseline_perf::{section, section_async};
 
+#[inline(never)]
 fn spin(rounds: u64) {
     assert_ne!(
         (0..rounds).fold(1u64, |sum, value| black_box(sum.wrapping_mul(31) ^ value)),

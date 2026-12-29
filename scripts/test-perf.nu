@@ -2,6 +2,7 @@
 
 use std assert
 use ../modules/rust/lib/perf-report.nu report
+use ../modules/rust/lib/perf-profile.nu summarize
 use project.nu
 use units.nu
 
@@ -135,6 +136,35 @@ def sections [test: path] {
     }
 }
 
+def samples [] {
+    let result = summarize [
+        "# Total Lost Samples: 3\n 5 | app |[.] work \n  2 | lib |[.] work\n"
+        "# Total Lost Samples: 0\n 4 | app |[.] work \n 1 | lib |[.] 0x00001234\n"
+    ]
+    assert ($result.total == 12 and $result.lost == 3)
+    assert ($result.rows.count == [9 2 1])
+    assert ($result.rows.2.symbol == "[unresolved]")
+    assert ((summarize ["# No samples"]).total == 0)
+}
+
+def profiles [] {
+    let list = perf list steady
+    assert ($list.exit_code == 0) $list.stderr
+    let whole = "speed::test:speed::steady"
+    assert (($list.stdout | lines | sort) == ["speed::test:other::steady" $whole])
+    for args in [[steady] [ignored] [missing] [steady --runs 0]] {
+        let error = perf profile ...$args
+        assert ($error.exit_code == 2) $error.stderr
+    }
+    for case in [[test mode]; [$whole "whole test"] [workers sections]] {
+        let result = perf profile $case.test --runs 2
+        assert ($result.exit_code == 0) $result.stderr
+        assert ($result.stdout | str contains $"($case.mode), 2 runs")
+        assert ($result.stdout =~ '[1-9][0-9]* user-space CPU samples')
+        assert ($result.stdout | str contains 'speed::spin') $result.stdout
+    }
+}
+
 def test [compare: path, --dynamic] {
     git init --quiet
     commit 'Without performance tests'
@@ -167,6 +197,7 @@ def test [compare: path, --dynamic] {
     let file = open ($binaries | path join tests.json) | transpose file target | where target.kind == test and target.name == speed | first | get file
     let test = $binaries | path join tests $file
     sections $test
+    profiles
     for case in [[protocol update]; [0 'baseline flake'] [999 'baseline-perf crate']] {
         let result = with-env {BASELINE_PERF_PROTOCOL: $case.protocol} { ^$test --exact setup | complete }
         assert ($result.exit_code != 0 and ($result.stdout | str contains $"Update the ($case.update)")) $result.stdout
@@ -224,6 +255,9 @@ def test [compare: path, --dynamic] {
     write-tests --broken
     let marker = $env.PWD | path dirname | path join marker
     open --raw flake.nix | str replace "packages = crates;" $"packages = crates; baseline.rust.tests.speed.env.MARKER = \"($marker)\";" | save -f flake.nix
+    let profile = perf profile added_inconsistent
+    assert ($profile.exit_code == 1 and ($profile.stderr | str contains "No section was measured")) $profile.stderr
+    rm -f $marker
     let result = perf --against HEAD added
     assert ($result.exit_code == 1 and ($result.stderr | str contains 'broken test')) $result.stderr
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
@@ -236,6 +270,7 @@ def test [compare: path, --dynamic] {
 # says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
     verdicts
+    samples
     child-cpu-time
     let root = $env.FILE_PWD | path dirname
     let baseline = project snapshot $root

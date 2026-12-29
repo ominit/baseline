@@ -1,6 +1,8 @@
 # Build, test and diagnose this Rust workspace from its Nix development shell.
 #
 #   baseline perf --against HEAD [filter]         Compare release tests with a Git revision.
+#   baseline perf list                           List performance tests in the working copy.
+#   baseline perf profile TEST [--runs N]        Sample CPU hotspots in one release test.
 #   baseline fuzz --schedules 10 [--crate NAME]   Look for races and deadlocks in a VM.
 #   baseline help perf                            Show measurement rules and examples.
 #   baseline help fuzz                            Show VM requirements and replay details.

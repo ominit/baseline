@@ -85,7 +85,7 @@ in {
     fi
 
     results=$(mktemp -d)
-    if [ "$5" = whole ]; then
+    if [ "$5" = whole ] && [ "$4" != profile ]; then
       "''${test_env[@]}" ${wholeTest} "$4" "$test" "$3" 2>"$results/log" || {
         status=$?
         cat "$results/log" >&2
@@ -93,11 +93,26 @@ in {
       }
       exit 0
     fi
-    control="$results/control"
-    ack="$results/ack"
-    mkfifo "$control" "$ack"
-    test_env+=(BASELINE_PERF_PROTOCOL=1 BASELINE_PERF_CONTROL="$control" BASELINE_PERF_ACK="$ack")
-    stat+=(-D -1 --control "fifo:$control,$ack")
+    control=()
+    if [ "$5" = sections ]; then
+      mkfifo "$results/control" "$results/ack"
+      test_env+=(BASELINE_PERF_PROTOCOL=1 BASELINE_PERF_CONTROL="$results/control" BASELINE_PERF_ACK="$results/ack")
+      control=(-D -1 --control "fifo:$results/control,$results/ack")
+    fi
+    if [ "$4" = profile ]; then
+      if ! "''${test_env[@]}" ${lib.getExe pkgs.perf} record -N -e cpu-clock:u -F 997 \
+        "''${control[@]}" -o "$results/perf.data" -- "$test" --exact "$3" > "$results/log" 2>&1; then
+        cat "$results/log" >&2
+        exit 1
+      fi
+      if [ "$5" = sections ] && ! grep -qx "Events enabled" "$results/log"; then
+        echo "No section was measured during recording." >&2
+        exit 1
+      fi
+      exec ${lib.getExe pkgs.perf} report -i "$results/perf.data" --stdio \
+        --no-inline --no-children -g none -F sample,dso,symbol -t '|' --percent-limit 0
+    fi
+    stat+=("''${control[@]}")
     if ! "''${test_env[@]}" "''${stat[@]}" -e "$4" -o "$results/stats" -- \
       ${lib.getExe pkgs.time} --quiet --format '%M KiB' --output "$results/memory" \
       "$test" --exact "$3" > "$results/log" 2>&1; then

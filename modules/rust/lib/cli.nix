@@ -24,8 +24,10 @@ in {
   package = pkgs.writers.writeNuBin "baseline" ''
     const system = "${system}"
     use ${./perf-report.nu} report
+    use ${./perf-profile.nu} hotspots
     ${builtins.readFile ./cli.nu}
     ${builtins.readFile ./perf.nu}
+    ${builtins.readFile ./perf-local.nu}
     ${builtins.readFile ./fuzz.nu}
   '';
   commandData = {

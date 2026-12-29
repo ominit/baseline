@@ -1,13 +1,21 @@
 const runs = 20
 
-# Compare performance tests on another git revision and the working copy.
+# Compare, list or profile performance tests.
 #
 #   baseline perf --against REV [test-name-filter]
 #   baseline perf --against HEAD parse
+#   baseline perf list [filter]
+#   baseline perf profile TEST [--runs N]
 #
-# Pass a Git revision such as main or HEAD. The optional filter matches part of a test name.
+# List and profile use the working copy, with no Git revision required.
+# Profile accepts a unique substring or a full name from list. It reports
+# where user-space CPU samples landed, not time spent in callers or waiting.
+# A warmup detects measured sections. Use --runs to repeat short workloads.
+#
+# For a comparison, pass a Git revision such as main or HEAD.
+# The optional filter matches part of a test name.
 # Enable performance tests with baseline.rust.tests.NAME.perf = true; in perSystem.
-# They're built with the release profile. Each test runs 20 times on both sides,
+# Tests use the release profile. Comparisons run 20 times on both sides,
 # alternating, after a warmup on each side. Results are medians, revision first.
 #
 #   wall time        elapsed time
@@ -91,12 +99,10 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
     if ($names | is-empty) { return 1 }
 
     let drvs = $names | each {|name| [($old.drvs | get $name) ($crates | get $name | get binaries)] }
-    let built = nix build --json --out-link ($tmp | path join tests) ...($drvs | flatten | uniq | each { $in + "^out" }) | from json
+    let built = build-tests $tmp ($drvs | flatten)
     let compared = $names | zip $drvs | each {|pair|
-        let settings = $crates | get $pair.0
-        let binaries = $pair.1 | each {|drv| $built | where drvPath == $drv | first | get outputs.out | path expand }
-        let sides = $binaries | each {|path| {binaries: $path env: $settings.env timer: $config.timer} }
-        let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id } }
+        let sides = $pair.1 | each {|drv| test-side $config $built $pair.0 $drv }
+        let tests = $sides | each {|side| tests $tmp $side | where { $filter == null or $filter in $in.id or $filter == $"($pair.0)::($in.id)" } }
         {name: $pair.0 sides: $sides tests: $tests}
     }
     if ($compared | all { ($in.tests | flatten | is-empty) }) {
@@ -132,6 +138,16 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
         for test in ($old | where id not-in $ids) { print $"  ($test.id) is only in ($against), not compared" }
     }
     if $failed { 1 } else { 0 }
+}
+
+def build-tests [tmp: path, drvs: list<string>] {
+    let outputs = $drvs | uniq | each { $in + "^out" }
+    nix build --json --out-link ($tmp | path join tests) ...$outputs
+    | from json | each { [$in.drvPath ($in.outputs.out | path expand)] } | into record
+}
+
+def test-side [config: record, built: record, crate: string, drv: string] {
+    {binaries: ($built | get $drv) env: ($config.crates | get $crate | get env) timer: $config.timer}
 }
 
 def run-test [tmp: path, side: record, ...args: string]: nothing -> record {
