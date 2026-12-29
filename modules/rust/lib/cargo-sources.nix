@@ -10,7 +10,9 @@
   toToml = import ./to-toml.nix {inherit lib;};
   memberPaths = manifest.workspace.members;
   otherPaths = lib.subtractLists memberPaths localPaths;
-  packages = lib.genAttrs localPaths (path: lib.importTOML (root + "/${path}/Cargo.toml"));
+  readManifest = path: lib.importTOML (root + "/${path}/Cargo.toml");
+  memberManifests = lib.genAttrs memberPaths readManifest;
+  packages = lib.genAttrs localPaths (path: memberManifests.${path} or (readManifest path));
 
   optional = lib.fileset.maybeMissing;
   toSource = files:
@@ -105,16 +107,18 @@
     then plannedWorkspace
     else workspace;
 
-  targets = lib.mapAttrs (import ./cargo-targets.nix {inherit lib root manifest;}) packages;
+  discover = import ./cargo-targets.nix {inherit lib root manifest;};
+  memberTargets = lib.mapAttrs discover memberManifests;
+  targets = path: memberTargets.${path} or (discover path packages.${path});
 
   planManifests =
     forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${path};})
     // {"Cargo.toml" = plannedWorkspace;};
-  planTargets = forPackages localPaths (path: targets.${path}.files);
+  planTargets = forPackages localPaths (path: (targets path).files);
 
   libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
   hasBuildScript = path: (packages.${path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
-  hasDoctests = path: targets.${path}.hasDoctests;
+  hasDoctests = path: (targets path).hasDoctests;
 
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
@@ -168,8 +172,8 @@
     ++ map (path: root + "/${path}/Cargo.toml") localPaths
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
-  inherit libName memberFiles hasDoctests;
-  hasTests = path: targets.${path}.hasTests;
+  inherit libName memberFiles memberManifests hasDoctests;
+  hasTests = path: (targets path).hasTests;
   doctestScripts =
     lib.optionals (lib.count hasDoctests memberPaths > 1)
     (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));

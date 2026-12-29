@@ -8,7 +8,7 @@
   hasTests,
   root,
   locked,
-  memberPaths,
+  memberManifests,
   checkouts,
   plan,
   unitInputs,
@@ -117,8 +117,8 @@
     name = "${member}-${version}";
   in
     dynamic graphs.release name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
-  member = path: let
-    pkg = (lib.importTOML (root + "/${path}/Cargo.toml")).package;
+  member = path: cargo: let
+    pkg = cargo.package;
     inherit (pkg) name;
     version =
       if pkg.version.workspace or false
@@ -140,5 +140,5 @@
 in
   lib.mapAttrs (profile: group: {log = select group "baseline-${profile}.log" ["logs" profile];}) graphs
   // {
-    members = lib.listToAttrs (map member memberPaths);
+    members = lib.mapAttrs' member memberManifests;
   }

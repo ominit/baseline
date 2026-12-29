@@ -147,9 +147,9 @@
     if dynamic
     then
       import ./lib/dynamic.nix {
-        inherit lib pkgs root memberPaths localPaths locked plan unitInputs;
+        inherit lib pkgs root localPaths locked plan unitInputs;
         inherit (inputs) nixpkgs;
-        inherit (cargoSources) doctestScripts hasDoctests hasTests;
+        inherit (cargoSources) memberManifests doctestScripts hasDoctests hasTests;
         inherit (git) checkouts;
       }
     else
@@ -278,7 +278,7 @@ in {
 
   treefmt.programs.rustfmt = let
     rustfmt = rustToolchain.availableComponents.rustfmt or null;
-    memberEditions = lib.unique (map (path: (lib.importTOML (root + "/${path}/Cargo.toml")).package.edition or "2015") memberPaths);
+    memberEditions = lib.unique (map (member: member.package.edition or "2015") (builtins.attrValues cargoSources.memberManifests));
     edition =
       manifest.workspace.package.edition or manifest.package.edition or (
         if builtins.length memberEditions == 1
