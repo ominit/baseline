@@ -51,10 +51,11 @@ export def parse-profile [output: string, file: string, callers: bool] {
     {lost: $lost rows: $rows}
 }
 
-export def summarize [reports: list<record>] {
+export def summarize [reports: list<record>, --by-object] {
     let rows = $reports | each { $in.rows } | flatten
     let total = $rows | reduce --fold 0 {|row n| $n + $row.count }
-    {total: $total lost: ($reports.lost | math sum) rows: (aggregate $rows) runs: ($reports | length)}
+    let grouped = if $by_object { $rows | update symbol "" } else { $rows }
+    {total: $total lost: ($reports.lost | math sum) rows: (aggregate $grouped) runs: ($reports | length)}
 }
 
 def describe [data: record, label: string, callers: bool] {
@@ -87,26 +88,65 @@ def ms [value: number] {
     $value | into string --decimals 2 | fill --width 10 --alignment right
 }
 
-export def hotspots [results: record, against: oneof<string, nothing>, callers: bool]: nothing -> int {
-    let new = summarize $results.new
-    let title = if $callers { "Function <- callers [object]" } else { "Function [object]" }
+def short-frame [frame: string] {
+    if ($frame | str length -g) <= 72 { return $frame }
+    let prefix = if ($frame starts-with "<") { "<" } else { "" }
+    mut name = $frame | str replace -r '^<' ''
+    loop {
+        let shorter = $name | str replace -ar '<(?:->|[^<>])*>' '…'
+        if $name == $shorter { break }
+        $name = $shorter
+    }
+    let compact = $prefix + ($name | str replace -a '::…' '…')
+    let short = $compact | str replace -r ' as (?:\w+::)+' ' as '
+    if ($short | str length -g) <= 72 { return $short }
+    ($short | str substring -g 0..<32) + "…" + ($short | str substring -g (-39)..)
+}
+
+export def labels [--by-object, --full-names] {
+    let rows = $in | each {|row|
+        let label = if $by_object {
+            $row.dso
+        } else {
+            let name = if $full_names { $row.symbol } else {
+                $row.symbol | split row " <- " | each { short-frame $in } | str join " <- "
+            }
+            $"($name) [($row.dso)]"
+        }
+        $row | insert label $label
+    }
+    let duplicates = $rows.label | uniq --repeated
+    $rows | each {|row|
+        if $row.label in $duplicates {
+            $row | update label $"($row.label) #($row.symbol | hash sha256 | str substring 0..<8)"
+        } else { $row }
+    }
+}
+
+export def hotspots [
+    results: record, against: oneof<string, nothing>, callers: bool
+    --by-object
+    --full-names
+]: nothing -> int {
+    let new = summarize $results.new --by-object=$by_object
+    let title = if $by_object { "Executable or library" } else if $callers { "Function <- callers [object]" } else { "Function [object]" }
     if $against != null {
-        let old = summarize $results.old
+        let old = summarize $results.old --by-object=$by_object
         let a = describe $old $"($against): " $callers
         let b = describe $new "Working copy: " $callers
         if not ($a and $b) { return 1 }
         print "Estimated self CPU, ms/run, largest absolute changes first"
         print $"       Old        New      Delta  ($title)"
-        for row in (differences $old $new | first 20) {
-            print $"(ms $row.old) (ms $row.new) (ms $row.delta)  ($row.symbol) [($row.dso)]"
+        for row in (differences $old $new | first 20 | labels --by-object=$by_object --full-names=$full_names) {
+            print $"(ms $row.old) (ms $row.new) (ms $row.delta)  ($row.label)"
         }
     } else {
         if not (describe $new "" $callers) { return 1 }
         print $"  Self %   Samples  ($title)"
-        for row in ($new.rows | first 20) {
+        for row in ($new.rows | first 20 | labels --by-object=$by_object --full-names=$full_names) {
             let percent = 100 * $row.count / $new.total | into string --decimals 1 | fill --width 7 --alignment right
             let count = $row.count | fill --width 9 --alignment right
-            print $"($percent)% ($count)  ($row.symbol) [($row.dso)]"
+            print $"($percent)% ($count)  ($row.label)"
         }
     }
     0

@@ -146,7 +146,7 @@ def profiles [] {
     assert ($list.exit_code == 0) $list.stderr
     let whole = "speed::test:speed::steady"
     assert (($list.stdout | lines | sort) == ["speed::test:other::steady" $whole])
-    for args in [[steady] [ignored] [missing] [steady --runs 0]] {
+    for args in [[steady] [ignored] [missing] [steady --runs 0] [workload --by-object --callers] [workload --by-object --full-names]] {
         let error = perf profile ...$args
         assert ($error.exit_code == 2) $error.stderr
     }
@@ -154,7 +154,10 @@ def profiles [] {
         let error = perf run ...$args
         assert ($error.exit_code == 2) $error.stderr
     }
-    let caller = perf profile workload --callers
+    let objects = perf profile workload --by-object
+    assert ($objects.exit_code == 0) $objects.stderr
+    assert ($objects.stdout =~ '(?m)^ +[0-9.]+% +[0-9]+ +speed$') $objects.stdout
+    let caller = perf profile workload --callers --full-names
     assert ($caller.exit_code == 0) $caller.stderr
     assert ($caller.stdout | str contains "speed::spin <- speed::parent") $caller.stdout
     let unchanged = perf profile workload --against HEAD

@@ -21,19 +21,29 @@ def "main perf profile" [
     --runs: int = 1 # Record this many runs per side after the warmup.
     --against: string # Compare with the same test in this Git revision.
     --callers # Rebuild Rust dependencies with frame pointers and show caller paths.
+    --by-object # Group samples by the executable or shared library containing the sampled instruction.
+    --full-names # Show complete function names, including nested generic arguments.
 ] {
     if $runs < 1 or ($test | is-empty) {
-        print -e "Usage: baseline perf profile TEST [--runs N] [--against REV] [--callers]. Choose one test and a positive run count."
+        print -e "Usage: baseline perf profile TEST [--runs N] [--against REV] [--by-object | --callers] [--full-names]. Choose one test and a positive run count."
+        exit 2
+    }
+    if $by_object and ($callers or $full_names) {
+        print -e "--by-object groups samples instead of showing functions. Omit --callers and --full-names."
         exit 2
     }
     let command = if $callers { "perf-callers" } else { "perf" }
-    with-project $command {|tmp config| local-tests $tmp $config $test profile $runs --against $against --callers=$callers }
+    with-project $command {|tmp config|
+        local-tests $tmp $config $test profile $runs --against $against --callers=$callers --by-object=$by_object --full-names=$full_names
+    }
 }
 
 def local-tests [
     tmp: path, config: record, filter: oneof<string, nothing>, action: string, repeats: int
     --against: oneof<string, nothing>
     --callers
+    --by-object
+    --full-names
 ]: nothing -> int {
     if ($config.crates | is-empty) {
         print -e "No performance test crates. Set baseline.rust.tests.NAME.perf = true; in perSystem."
@@ -88,7 +98,7 @@ def local-tests [
     if $results == null { return 1 }
     let build = if $callers { ", frame pointers" } else { "" }
     print $"($selected.id) \(($results.scope), ($count)($build))"
-    hotspots $results $against $callers
+    hotspots $results $against $callers --by-object=$by_object --full-names=$full_names
 }
 
 def previous-test [tmp: path, config: record, checks: string, selected: record, against: string, callers: bool] {

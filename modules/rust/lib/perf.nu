@@ -6,13 +6,16 @@ const runs = 20
 #   baseline perf --against HEAD parse
 #   baseline perf list [filter]
 #   baseline perf run TEST [--runs N]
-#   baseline perf profile TEST [--runs N] [--against REV] [--callers]
+#   baseline perf profile TEST [--runs N] [--against REV] [--by-object | --callers] [--full-names]
 #
 # Use a unique substring or a full name from list. Run prints medians for
 # the working copy (20 runs by default). Profile samples user-space CPU
 # hotspots (one run by default). Increase --runs for short workloads.
 # With --against, profile compares estimated self CPU time per run, not
 # wall time or a regression verdict. Both sides use the same measurement scope.
+# --by-object groups samples by the executable or shared library where the CPU
+# was executing, not the process that loaded it. Use it instead of a function view.
+# Long function names are shortened for display only. Use --full-names to see them.
 # --callers builds Rust code with frame pointers and keeps symbols. Both
 # revisions need this support when comparing. Arrows point from the sampled
 # function to up to four callers. Inlining and prebuilt libraries can hide frames.
