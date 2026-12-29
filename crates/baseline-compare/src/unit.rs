@@ -1,3 +1,6 @@
+mod generated;
+pub(super) use generated::check_generated_paths;
+
 #[cfg(test)]
 mod tests;
 mod variants;

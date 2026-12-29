@@ -79,7 +79,7 @@ export def check [dir: path, compare: path] {
     let failed = $build.failed.drv | str replace --regex `^test-(.*)$` `$1` | uniq | sort
     let tests = $build.log | parse --regex `test (?<test>\S+) \.\.\. FAILED` | get test | uniq
     let members = $names | str replace --regex "^test-" ""
-    let units = units compare $"path:($dir)" $compare --members $members
+    let units = units compare $"path:($dir)" $compare --members $members --generated
     let failed = if $units.ok { $failed } else { $failed | append units }
     {ok: ($build.ok and $units.ok) report: $units.report failed: ($failed | str join " ") tests: ($tests | str join ", ")}
 }

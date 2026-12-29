@@ -55,7 +55,7 @@ export def generated [dir: path]: nothing -> record {
 
 # Builds a project's workspace with cargo and with baseline's builder under a
 # baseline flake, then compares the commands the two run with baseline-compare.
-export def compare [project: string, compare: path, --members: list<string>]: nothing -> record<ok: bool, report: string> {
+export def compare [project: string, compare: path, --members: list<string>, --generated]: nothing -> record<ok: bool, report: string> {
     let profiles = nix eval --json --impure --file $file --argstr project $project profiles | from json
     let bundles = $members | default [] | each { $"bundles.($in)" }
     let attrs = $profiles | each { $'"($in)"' }
@@ -65,7 +65,7 @@ export def compare [project: string, compare: path, --members: list<string>]: no
     }
     let outputs = $build.stdout | from json | each { $in.outputs.out }
     let results = $profiles | zip ($outputs | skip 1) | each {|log|
-        let flags = if $log.0 == "perf" { [--perf] } else { [] }
+        let flags = if $log.0 == "perf" { [--perf] } else if $generated and $log.0 == "test" { [--generated] } else { [] }
         ^$compare ...$flags ($outputs.0 | path join $"($log.0).log") $log.1 | complete
     }
     let tests = if $members == null {

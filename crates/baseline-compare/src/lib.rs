@@ -11,6 +11,13 @@ impl Build {
         unit::units(&log::parse(text)?).map(Self)
     }
 
+    pub fn parse_generated(text: &str) -> Result<Self, String> {
+        let commands = log::parse(text)?;
+        let mut units = unit::units(&commands)?;
+        unit::check_generated_paths(&commands, &mut units)?;
+        Ok(Self(units))
+    }
+
     pub fn expect_perf_symbols(&mut self) {
         for unit in &mut self.0 {
             if (unit.args.contains("--test") || unit.args.contains("--cfg test"))

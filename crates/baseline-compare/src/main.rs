@@ -17,18 +17,30 @@ struct Args {
 
     #[arg(long)]
     perf: bool,
+
+    #[arg(long)]
+    generated: bool,
 }
 
-fn build(path: &Path) -> Result<Build, String> {
+fn build(path: &Path, generated: bool) -> Result<Build, String> {
     fs::read_to_string(path)
         .map_err(|error| error.to_string())
-        .and_then(|text| Build::parse(&text))
+        .and_then(|text| {
+            if generated {
+                Build::parse_generated(&text)
+            } else {
+                Build::parse(&text)
+            }
+        })
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let (mut cargo, baseline) = match (build(&args.cargo), build(&args.baseline)) {
+    let (mut cargo, baseline) = match (
+        build(&args.cargo, args.generated),
+        build(&args.baseline, args.generated),
+    ) {
         (Ok(cargo), Ok(baseline)) => (cargo, baseline),
         (Err(error), _) | (_, Err(error)) => {
             eprintln!("{error}");
