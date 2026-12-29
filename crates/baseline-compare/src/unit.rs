@@ -303,9 +303,14 @@ impl Paths {
         if let Some(name) = self.files.get(value) {
             return name.clone();
         }
+        let start = self
+            .dirs
+            .partition_point(|(dir, _)| dir.len() > value.len());
         let mut value = value.to_owned();
-        for (dir, name) in &self.dirs {
-            value = value.replace(dir.as_str(), name);
+        for (dir, name) in &self.dirs[start..] {
+            if value.contains(dir.as_str()) {
+                value = value.replace(dir.as_str(), name);
+            }
         }
         value
     }

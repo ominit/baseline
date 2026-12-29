@@ -122,3 +122,17 @@ fn doctests_are_keyed_by_their_library_and_listing_them_is_left_out() {
         ]
     );
 }
+
+#[test]
+fn normalization_replaces_nested_directories_before_their_parents() {
+    let log = "     Running `CARGO_MANIFEST_DIR=/ws CARGO_PKG_NAME=root CARGO_PKG_VERSION=1.0.0 rustc src/lib.rs`
+     Running `CARGO_MANIFEST_DIR=/ws/sub CARGO_PKG_NAME=sub CARGO_PKG_VERSION=1.0.0 SEARCH=/ws/sub/a:/ws/b:/ws/sub/c rustc /ws/sub/src/lib.rs`
+";
+    let units = units(&parse(log).expect("parsed")).expect("units");
+    assert_eq!(units[0].env["CARGO_MANIFEST_DIR"], "<root@1.0.0>");
+    assert_eq!(units[1].env["CARGO_MANIFEST_DIR"], "<sub@1.0.0>");
+    assert_eq!(
+        units[1].env["SEARCH"],
+        "<sub@1.0.0>/a:<root@1.0.0>/b:<sub@1.0.0>/c"
+    );
+}
