@@ -78,19 +78,24 @@ def revision-checks [git: path, against: string] {
     $"git+file://($root | url encode)?rev=($revision.stdout | str trim)#checks.($system)"
 }
 
+def revision-drv [checks: string, name: string, target: string] {
+    let query = 'checks: checks."test-' + $name + '".' + $target + '.drvPath or null'
+    nix eval --json $checks --apply $query | from json
+}
+
 def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>]: nothing -> int {
     let checks = revision-checks $config.git $against
     if $checks == null { return 2 }
     let crates = $config.crates
     let names = $crates | columns
-    let current = if ($names | length) > 1 {
+    let batch = if ($names | length) > 1 {
         $names | each { $"\"($in)\"" } | str join " "
     } else { "" }
     let query = 'checks: {
       drvs = builtins.listToAttrs (map (name: {
         inherit name;
         value = checks."test-${name}".perf.drvPath or null;
-      }) [' + $current + ']);
+      }) [' + $batch + ']);
       crates = builtins.concatMap (key:
         let match = builtins.match "test-(.+)" key;
         in if match != null && (builtins.tryEval (checks.${key} ? perf)).value then match else []
@@ -105,19 +110,24 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
         print -e "No performance test crates. Set baseline.rust.tests.NAME.perf = true; in perSystem."
         return 2
     }
-    let missing = $names | where { $in not-in $old.crates }
+    let previous = if ($names | length) == 1 {
+        let name = $names.0
+        let result = nix path-info --derivation $"($checks).test-($name).perf" | complete
+        let drv = if $result.exit_code == 0 {
+            $result.stdout | str trim
+        } else {
+            revision-drv $checks $name perf
+        }
+        { $name: $drv }
+    } else { $old.drvs }
+    let missing = $names | where {|name| ($previous | get $name) == null }
     for name in $missing {
         print -e $"($name) isn't a performance test crate in ($against), so it can't be compared."
     }
     let names = $names | where { $in not-in $missing }
     if ($names | is-empty) { return 1 }
 
-    let drvs = $names | each {|name|
-        let previous = $old.drvs | get -o $name | default {
-            nix path-info --derivation $"($checks).test-($name).perf" | str trim
-        }
-        [$previous ($crates | get $name | get binaries)]
-    }
+    let drvs = $names | each {|name| [($previous | get $name) ($crates | get $name | get binaries)] }
     let built = build-tests $tmp ($drvs | flatten)
     let compared = $names | zip $drvs | each {|pair|
         let sides = $pair.1 | each {|drv| test-side $config $built $pair.0 $drv }

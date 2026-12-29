@@ -104,13 +104,17 @@ def local-tests [
 def previous-test [tmp: path, checks: string, selected: record, against: string, callers: bool] {
     let name = $selected.crate
     let target = if $callers { "perf.callers" } else { "perf" }
-    let previous = $tmp | path join previous
-    try {
-        nix build --out-link $previous $"($checks).test-($name).($target)"
-    } catch {|err|
-        let query = 'checks: checks ? "test-' + $name + '".' + $target
-        if (nix eval --json $checks --apply $query | from json) {
-            error make $err.raw
+    let build = nix build --json --out-link ($tmp | path join previous) $"($checks).test-($name).($target)" | complete
+    let output = if $build.exit_code == 0 {
+        match ($build.stdout | from json) {
+            [{drvPath: $drv outputs: {out: $out}}] if $drv != null => $out
+            _ => null
+        }
+    }
+    if $output == null {
+        if (revision-drv $checks $name $target) != null {
+            print -en $build.stderr
+            error make {msg: $"Failed to build the performance tests for ($name) in ($against)."}
         }
         if $callers {
             print -e $"No frame-pointer build for ($name) in ($against). Omit --callers to compare regular release profiles."
@@ -119,7 +123,8 @@ def previous-test [tmp: path, checks: string, selected: record, against: string,
         }
         return null
     }
-    let binaries = $previous | path expand
+    print -en $build.stderr
+    let binaries = $output | path expand
     if $binaries == $selected.side.binaries { return $selected }
     let side = $selected.side | update binaries $binaries
     let matches = tests $tmp $side | where id == $selected.test.id

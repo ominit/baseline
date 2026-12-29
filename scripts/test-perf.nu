@@ -177,6 +177,18 @@ def profiles [] {
     }
 }
 
+def revision [override: string] {
+    let flake = open --raw flake.nix
+    $flake | str replace 'outputs = inputs:' 'outputs = inputs: let original ='
+    | str replace '  inputs = {' ('
+    in { checks.x86_64-linux = original.checks.x86_64-linux // { ' + $override + ' }; };
+  inputs = {')
+    | save -f flake.nix
+    commit $override
+    $flake | save -f flake.nix
+    git rev-parse HEAD | str trim
+}
+
 def test [compare: path, --dynamic] {
     git init --quiet
     commit 'Without performance tests'
@@ -194,7 +206,14 @@ def test [compare: path, --dynamic] {
     commit 'Break the previous profile build'
     let broken_profile = git rev-parse HEAD | str trim
     write-tests
+    let partial = revision 'test-baseline-perf.perf = null;'
+    let invalid = revision 'test-speed.perf = ./.;'
+    let unsupported = revision 'test-speed.perf.callers = null;'
+    let throwing = revision 'test-speed = throw "broken previous check";'
     commit 'Enable performance tests for both crates'
+    let mixed = perf --against $partial
+    assert ($mixed.exit_code == 0 and ($mixed.stdout | str contains "unchanged")) $mixed.stderr
+    assert ($mixed.stderr | str contains "baseline-perf isn't a performance test crate") $mixed.stderr
     let both = perf --against HEAD
     assert ($both.exit_code == 0 and ($both.stdout | str contains "unchanged")) $both.stderr
 
@@ -225,8 +244,18 @@ def test [compare: path, --dynamic] {
     assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
     let result = perf --against missing
     assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
-    let profile = perf profile workload --against $plain
-    assert ($profile.exit_code == 2 and ($profile.stderr | str contains "isn't a performance test crate")) $profile.stderr
+    for rev in [$plain $invalid $unsupported] {
+        let profile = perf profile workload --against $rev
+        assert ($profile.exit_code == 2 and ($profile.stderr | str contains "isn't a performance test crate")) $profile.stderr
+        assert ($profile.stderr !~ 'does not provide attribute|not a derivation') $profile.stderr
+    }
+    let callers = perf profile workload --against $unsupported --callers
+    assert ($callers.exit_code == 2 and ($callers.stderr | str contains "No frame-pointer build")) $callers.stderr
+    for args in [[] [profile workload]] {
+        let failure = perf ...$args --against $throwing
+        assert ($failure.exit_code == 1 and ($failure.stderr | str contains "broken previous check")) $failure.stderr
+        assert ($failure.stderr !~ "isn't a performance test crate") $failure.stderr
+    }
     let profile = perf profile workload --against $broken_profile
     assert ($profile.exit_code != 0 and $profile.exit_code != 2) $profile.stderr
     assert ($profile.stderr | str contains "broken profile build") $profile.stderr
