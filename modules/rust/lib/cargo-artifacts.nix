@@ -22,9 +22,7 @@
   # Cargo rebuilds a crate when a dependency's output is newer than its own. The store resets every
   # mtime and a plain copy stamps files in copy order, so every file gets the same time instead.
   restore = artifacts: targetDir: ''
-    cp -r ${artifacts} ${targetDir}
+    cp -r --preserve=timestamps ${artifacts} ${targetDir}
     chmod -R u+w ${targetDir}
-    restoredAt="$(date +%s)"
-    find ${targetDir} -exec touch -h -d "@$restoredAt" {} +
   '';
 }
