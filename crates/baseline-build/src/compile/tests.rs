@@ -4,10 +4,12 @@ use serde_json::json;
 
 use super::{
     allows_unused_pub, applies_to, assertion_args, codegen_args, doctest_paths, files,
-    library_paths, record_runtime_dirs, search_paths, strip_args,
+    library_paths, proc_macro_env, record_runtime_dirs, search_paths, strip_args,
 };
+use crate::host::DYLIB_PATH;
 use crate::info::Dep;
 use crate::output::LinkArgTarget;
+use crate::process::Process;
 use crate::unit::{Kind, Target};
 
 fn release() -> serde_json::Value {
@@ -158,6 +160,27 @@ fn build_scripts_load_rust_dylibs_through_rlibs_and_only_internal_native_dirs() 
         assert_eq!(info["dylibDirs"], json!(["leaf"]));
         assert_eq!(info["nativeDirs"], json!(["run/out/lib"]));
     }
+}
+
+#[test]
+fn rustc_loads_proc_macros_with_their_internal_native_libraries() {
+    let runs = [dep(
+        "run",
+        json!({
+            "packageName": "macros",
+            "outDir": "run/out",
+            "libraryPaths": ["native=run/out/lib", "native=/shared"],
+        }),
+    )];
+    let mut macros = dep("macros", json!({"procMacro": true}));
+    let target = target(Kind::Lib, "macros", &["proc-macro"]);
+    record_runtime_dirs(&mut macros.info, &target, None, &[], &library_paths(&runs));
+
+    let mut rustc = Process::new("rustc", ".".into());
+    rustc.env(DYLIB_PATH, "existing");
+    let script = dep("script", json!({"nativeDirs": ["script/out"]}));
+    proc_macro_env(&mut rustc, &[&script, &macros]).unwrap();
+    assert_eq!(rustc.env[DYLIB_PATH], "existing:run/out/lib");
 }
 
 #[test]

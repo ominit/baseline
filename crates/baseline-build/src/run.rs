@@ -55,21 +55,6 @@ fn cfg_env(cfgs: &[Cfg], features: &[String], debug_assertions: bool) -> BTreeMa
         .collect()
 }
 
-fn dylib_path(script: &Dep, libdir: &str, inherited: Option<&str>) -> io::Result<String> {
-    let inherited = inherited
-        .filter(|s| !s.is_empty())
-        .into_iter()
-        .flat_map(|s| s.split(':'));
-    let paths = script
-        .strings("dylibDirs")
-        .chain([libdir])
-        .chain(inherited)
-        .chain(script.strings("nativeDirs"));
-    env::join_paths(paths)
-        .map(|value| value.to_string_lossy().into_owned())
-        .map_err(|error| invalid(format!("{}: {error}", host::DYLIB_PATH)))
-}
-
 /// Runs a package's build script, with the environment cargo gives it.
 pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     let deps = Dep::read(&unit.deps)?;
@@ -122,13 +107,13 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     }
 
     process.env_defaults(&host.env);
-    let inherited = process
-        .env
-        .get(host::DYLIB_PATH)
-        .cloned()
-        .or_else(|| env::var(host::DYLIB_PATH).ok());
-    let paths = dylib_path(script, &host.target_libdir, inherited.as_deref())?;
-    process.env(host::DYLIB_PATH, paths);
+    host::set_dylib_path(
+        &mut process,
+        script
+            .strings("dylibDirs")
+            .chain([host.target_libdir.as_str()]),
+        script.strings("nativeDirs"),
+    )?;
     let line = process.line();
     eprintln!("{line}");
     let stdout = process.output(Stdio::piped())?.stdout;

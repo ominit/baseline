@@ -315,12 +315,15 @@ fn record_runtime_dirs(
     compiled: &[&Dep],
     paths: &[LibraryPath<'_>],
 ) {
-    if target.kind == Kind::BuildScript {
+    if target.for_host() {
         let native = internal_dirs(paths);
         if !native.is_empty() {
             info["nativeDirs"] = native.into();
         }
-    } else if !target.is_linkable() || target.for_host() {
+        if target.kind != Kind::BuildScript {
+            return;
+        }
+    } else if !target.is_linkable() {
         return;
     }
 
@@ -333,6 +336,19 @@ fn record_runtime_dirs(
     if !dirs.is_empty() {
         info["dylibDirs"] = dirs.into();
     }
+}
+
+fn proc_macro_env(rustc: &mut Process, compiled: &[&Dep]) -> io::Result<()> {
+    let dirs = unique(
+        compiled
+            .iter()
+            .filter(|dep| dep.info["procMacro"] == true)
+            .flat_map(|dep| dep.strings("nativeDirs")),
+    );
+    if !dirs.is_empty() {
+        host::set_dylib_path(rustc, [], dirs)?;
+    }
+    Ok(())
 }
 
 fn doctest_paths<'a>(paths: &[LibraryPath<'a>]) -> Vec<&'a str> {
@@ -542,6 +558,8 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
             }
         }
     }
+    rustc.env_defaults(&host.env);
+    proc_macro_env(&mut rustc, &compiled)?;
     for run in &runs {
         for cfg in run.strings("cfgs") {
             rustc.args(["--cfg", cfg]);
@@ -554,7 +572,6 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         }
     }
 
-    rustc.env_defaults(&host.env);
     let line = rustc.line();
     eprintln!("{line}");
     fs::create_dir_all(out)?;

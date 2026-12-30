@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use semver::Version;
@@ -126,6 +126,32 @@ pub const DYLIB_PATH: &str = if cfg!(target_os = "macos") {
 } else {
     "LD_LIBRARY_PATH"
 };
+
+pub fn set_dylib_path<'a>(
+    process: &mut Process,
+    rust_dirs: impl IntoIterator<Item = &'a str>,
+    native_dirs: impl IntoIterator<Item = &'a str>,
+) -> io::Result<()> {
+    let inherited = process
+        .env
+        .get(DYLIB_PATH)
+        .cloned()
+        .or_else(|| env::var(DYLIB_PATH).ok());
+    let inherited = inherited
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .flat_map(env::split_paths);
+    let paths = rust_dirs
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(inherited)
+        .chain(native_dirs.into_iter().map(PathBuf::from));
+    let value =
+        env::join_paths(paths).map_err(|error| invalid(format!("{DYLIB_PATH}: {error}")))?;
+    process.env(DYLIB_PATH, value.to_string_lossy());
+    Ok(())
+}
 
 fn find_in_path(program: &str) -> Option<String> {
     env::split_paths(&env::var_os("PATH")?)
