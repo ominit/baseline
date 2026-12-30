@@ -114,8 +114,7 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
             .chain([host.target_libdir.as_str()]),
         script.strings("nativeDirs"),
     )?;
-    let line = process.line();
-    eprintln!("{line}");
+    eprintln!("{}", process.line());
     let stdout = process.output(Stdio::piped())?.stdout;
     fs::write(out.join("output"), &stdout)?;
     let output = Output::parse(&String::from_utf8_lossy(&stdout))?;
@@ -135,5 +134,6 @@ pub fn run(unit: &Unit, host: &Host, out: &Path) -> io::Result<()> {
     info["kind"] = "run".into();
     info["outDir"] = out_dir.to_string_lossy().into_owned().into();
     info["links"] = unit.manifest.links.clone().into();
-    info::write(unit, out, &info, &line)
+    process.env.remove("NUM_JOBS");
+    info::write(unit, out, &info, &process.line())
 }

@@ -55,6 +55,7 @@ fn cargo_environment() {
 }
 ' | save crates/crate-0001/tests/environment.rs
     'fn main() {
+    std::env::var("NUM_JOBS").unwrap().parse::<usize>().unwrap();
     let rustc = std::process::Command::new("rustc").args(["--print", "target-libdir"]).output().unwrap();
     let dirs = std::env::var_os("LD_LIBRARY_PATH").unwrap();
     let lib = String::from_utf8(rustc.stdout).unwrap();
@@ -155,6 +156,9 @@ def doctest-paths [plan: closure, before: record] {
     assert ($doc != $edited.test."crate-0000 lib doctest")
     let out = nix build --no-link --print-out-paths $"($doc)^out" | str trim
     let run = nix build --no-link --print-out-paths $"($changed."crate-0001 build-script run")^out" | str trim
+    for cores in [1 2] {
+        nix build --no-link --rebuild --cores $cores $"($changed."crate-0001 build-script run")^out"
+    }
     let local = open ($run | path join nix-support baseline-unit.json) | get outDir | path join local
     let log = open --raw ($out | path join nix-support baseline-log)
     assert ($log | split row " rustdoc " | first | str contains $local) $log
