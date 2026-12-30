@@ -14,6 +14,7 @@
   pinned = source: let
     tree = builtins.fetchGit (location source
       // {
+        ref = "HEAD";
         shallow = true;
         submodules = true;
       });
