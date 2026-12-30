@@ -197,10 +197,14 @@ impl Resolved<'_> {
         let features = self.features((side, index));
         let member = &workspace.members[index];
         let build = if member.build_script {
-            let mut build = format!(
-                "{{features={};profile={debug}",
+            let mut build = crate::render::name(index);
+            for var in &workspace.config.env {
+                build.push_str(&format!(";{}={}", var.name, var.value));
+            }
+            build.push_str(&format!(
+                ":{{features={};profile={debug}",
                 features.iter().cloned().collect::<Vec<_>>().join(","),
-            );
+            ));
             for dep in &member.build_deps {
                 build.push_str(&format!(
                     ";{}=({})",

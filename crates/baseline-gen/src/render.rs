@@ -79,7 +79,10 @@ pub fn write(out: &Path, workspace: &Workspace, baseline: &str) -> io::Result<()
             write_file(&dir.join("src/tests.rs"), &tests)?;
         }
         if member.build_script {
-            write_file(&dir.join("build.rs"), &source::build_script(member))?;
+            write_file(
+                &dir.join("build.rs"),
+                &source::build_script(member, &workspace.config.env),
+            )?;
         }
         for bin in 0..member.bins.len() {
             write_file(

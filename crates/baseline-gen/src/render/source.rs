@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use super::{bin_name, ident};
 use crate::resolve::{Resolved, Side};
-use crate::workspace::{DepKind, Lib, Member, Workspace};
+use crate::workspace::{DepKind, EnvVar, Lib, Member, Workspace};
 
 fn value(index: usize, member: &Member, members: &[Member]) -> String {
     let mut out = String::new();
@@ -64,6 +64,11 @@ fn report(member: &Member, name: &str) -> String {
         let _ = writeln!(out, "    .collect()");
     }
     let _ = writeln!(out, "}}");
+    let build = if member.build_script {
+        r#"concat!(include!(concat!(env!("OUT_DIR"), "/env.rs")), env!("BASELINE_GEN_BUILD"))"#
+    } else {
+        r#"option_env!("BASELINE_GEN_BUILD").unwrap_or("none")"#
+    };
     let _ = write!(
         out,
         r#"
@@ -84,7 +89,7 @@ fn overflow_checks() -> bool {{
         overflow_checks(),
         cfg!(baseline_gen_config),
         cfg!(baseline_gen_profile),
-        option_env!("BASELINE_GEN_BUILD").unwrap_or("none"),
+        {build},
     )
 }}
 "#
@@ -107,7 +112,7 @@ pub fn lib(index: usize, member: &Member, members: &[Member]) -> String {
     }
 }
 
-pub fn build_script(member: &Member) -> String {
+pub fn build_script(member: &Member, env: &[EnvVar]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "fn main() {{");
     let _ = writeln!(
@@ -123,9 +128,21 @@ pub fn build_script(member: &Member) -> String {
         out,
         "    let mut report = format!(\n        \"{{{{features={{}};profile={{}}\",\n        features.join(\",\"),\n        var(\"PROFILE\"),\n    );"
     );
+    out.push_str("    let mut env = var(\"CARGO_PKG_NAME\");\n");
+    for var in env {
+        let name = &var.name;
+        let _ = writeln!(
+            out,
+            r#"    println!("cargo::rerun-if-env-changed={name}");
+    env.push_str(&format!(";{name}={{}}", var("{name}")));"#
+        );
+    }
     out.push_str(
-        r#"    for dir in ["primary", "fallback"] {
-        let path = std::path::Path::new(&var("OUT_DIR")).join(dir);
+        r#"    env.push(':');
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("env.rs"), format!("{env:?}")).unwrap();
+    for dir in ["primary", "fallback"] {
+        let path = out.join(dir);
         std::fs::create_dir_all(&path).unwrap();
         println!("cargo::rustc-link-search=native={}", path.display());
     }
