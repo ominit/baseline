@@ -26,14 +26,18 @@ fn allocation_whole() {
     allocate(900_001);
 }
 
+#[inline(never)]
+fn aligned() {
+    #[repr(align(4096))]
+    struct Aligned([u8; 4096]);
+    let bytes = black_box(Box::new(Aligned([1; 4096])));
+    black_box(bytes.0[0]);
+}
+
 #[test]
 fn allocation_async() {
-    #[repr(align(128))]
-    struct Aligned([u8; 128]);
-
     let mut work = std::pin::pin!(baseline_perf::section_async(async {
-        let bytes = black_box(Box::new(Aligned([1; 128])));
-        black_box(bytes.0[0]);
+        aligned();
         std::future::pending::<()>().await;
     }));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

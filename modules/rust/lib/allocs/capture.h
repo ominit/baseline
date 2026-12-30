@@ -2,12 +2,13 @@
 
 #include <stdatomic.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define FRAMES 8
 #define SITES (1u << 16)
 #define IMAGES 1024
 
-enum scope { OFF, WHOLE, SECTION };
+enum scope { OFF, WHOLE, SECTION, STOPPED };
 
 struct site {
     atomic_uint image;
@@ -19,6 +20,7 @@ struct site {
 
 struct capture {
     atomic_uint scope, images, writers;
+    pid_t test_pid;
     atomic_bool loaded, incomplete;
     struct site sites[SITES];
 };

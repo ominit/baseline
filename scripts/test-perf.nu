@@ -142,7 +142,8 @@ def allocations [] {
 
     let cancelled = perf allocs allocation_async
     assert ($cancelled.exit_code == 0) $cancelled.stderr
-    assert ($cancelled.stdout =~ '1 allocation call, 128 requested bytes') $cancelled.stdout
+    assert ($cancelled.stdout =~ '1 allocation call, 4,096 requested bytes') $cancelled.stdout
+    assert ($cancelled.stdout =~ '4,096 +1 +allocations::aligned') $cancelled.stdout
     let empty = perf allocs allocation_empty
     assert ($empty.exit_code == 0 and $empty.stdout =~ '0 allocation calls, 0 requested bytes') $empty.stderr
     let sections = perf allocs speed::test:allocations::allocation_sections

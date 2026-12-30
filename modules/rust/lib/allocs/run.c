@@ -60,7 +60,7 @@ static bool collect(struct capture *data, int control, int ack, pid_t child) {
         if (write(ack, "ack\n", 4) != 4)
             fail("acknowledge section");
     }
-    data->scope = OFF;
+    data->scope = STOPPED;
     if (!WIFEXITED(status) || WEXITSTATUS(status)) {
         fprintf(stderr, "Allocation test failed.\n");
         exit(1);
@@ -98,6 +98,7 @@ int main(int argc, char **argv) {
     if (child < 0)
         fail("fork");
     if (!child) {
+        data->test_pid = getpid();
         if (setenv("LD_PRELOAD", argv[1], 1) || setenv("BASELINE_ALLOC_DIR", argv[2], 1) ||
             setenv("BASELINE_PERF_PROTOCOL", "1", 1) || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
             fail("prepare allocation test");

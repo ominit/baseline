@@ -80,6 +80,23 @@ in {
       nu -n "$src/scripts/test-perf-profile.nu"
       touch "$out"
     '';
+  allocation-capture = let
+    profiler = import ../modules/rust/lib/allocs {inherit pkgs;};
+    fixture = ../scripts/test-perf/pages.c;
+  in
+    pkgs.runCommandCC "test-allocation-capture" {} ''
+      $CC -Wall -Werror ${fixture} -o pages
+      $CC -Wall -Werror -static -L${pkgs.glibc.static}/lib ${fixture} -o parent
+      mkdir dynamic static
+      ${profiler}/run ${profiler}/record.so "$PWD/dynamic" "$PWD/pages" pages > report
+      grep -F $'1\t101\tpages\tmain' report
+      grep -F $'1\t203\tpages\tmain' report
+      if ${profiler}/run ${profiler}/record.so "$PWD/static" "$PWD/parent" "$PWD/pages" 2> error; then
+        exit 1
+      fi
+      grep -F "profiler did not load" error
+      touch "$out"
+    '';
   integration-locked = integration "locked";
   integration-dynamic = integration "dynamic";
 }

@@ -14,6 +14,8 @@ extern void *__libc_malloc(size_t);
 extern void *__libc_calloc(size_t, size_t);
 extern void *__libc_realloc(void *, size_t);
 extern void *__libc_memalign(size_t, size_t);
+extern void *__libc_valloc(size_t);
+extern void *__libc_pvalloc(size_t);
 
 static struct capture *capture;
 static unsigned image;
@@ -53,21 +55,26 @@ __attribute__((constructor)) static void start(void) {
         perror("baseline: cannot open allocation capture");
         _exit(1);
     }
-    image = atomic_fetch_add(&data->images, 1) + 1;
-    if (image > IMAGES || !save_maps(dir, image)) {
-        data->incomplete = true;
-    } else {
-        data->loaded = true;
-        capture = data;
+    atomic_fetch_add(&data->writers, 1);
+    if (data->scope != STOPPED) {
+        image = atomic_fetch_add(&data->images, 1) + 1;
+        if (image > IMAGES || !save_maps(dir, image)) {
+            data->incomplete = true;
+        } else {
+            if (getpid() == data->test_pid)
+                data->loaded = true;
+            capture = data;
+        }
     }
+    atomic_fetch_sub(&data->writers, 1);
     close(dir);
 }
 
 __attribute__((noinline)) static void record(void *ptr, size_t size) {
     if (!capture || busy || !ptr)
         return;
-    unsigned scope = atomic_load_explicit(&capture->scope, memory_order_relaxed);
-    if (!scope || capture->incomplete)
+    unsigned scope = capture->scope;
+    if (scope == OFF || scope == STOPPED || capture->incomplete)
         return;
 
     int saved = errno;
@@ -79,6 +86,8 @@ __attribute__((noinline)) static void record(void *ptr, size_t size) {
         hash = hash * 16777619u ^ ((uintptr_t)stack[i] >> 2);
 
     atomic_fetch_add(&capture->writers, 1);
+    if (capture->scope == STOPPED)
+        goto done;
     for (unsigned i = 0; i < SITES; ++i) {
         struct site *site = &capture->sites[(hash + i) % SITES];
         unsigned id = atomic_load(&site->image);
@@ -96,7 +105,6 @@ __attribute__((noinline)) static void record(void *ptr, size_t size) {
         goto done;
     }
     capture->incomplete = true;
-    capture->scope = OFF;
 done:
     atomic_fetch_sub(&capture->writers, 1);
     busy = false;
@@ -117,6 +125,18 @@ void *calloc(size_t n, size_t size) {
 
 void *realloc(void *old, size_t size) {
     void *ptr = __libc_realloc(old, size);
+    record(ptr, size);
+    return ptr;
+}
+
+void *valloc(size_t size) {
+    void *ptr = __libc_valloc(size);
+    record(ptr, size);
+    return ptr;
+}
+
+void *pvalloc(size_t size) {
+    void *ptr = __libc_pvalloc(size);
     record(ptr, size);
     return ptr;
 }

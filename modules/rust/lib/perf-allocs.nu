@@ -1,4 +1,7 @@
 # Count requested bytes and glibc allocation calls by function in one release test.
+#
+# Recording starts at profiler initialization, so early library constructors may
+# be missed. See baseline help perf for section scope and child process coverage.
 def "main perf allocs" [
     test?: string # A full name from baseline perf list or a unique substring.
     --full-names # Show function names without shortening generic arguments.

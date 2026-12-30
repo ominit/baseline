@@ -24,7 +24,9 @@ const runs = 20
 # Allocs runs once with frame pointers and reports successful glibc allocation
 # calls and requested bytes, not retained memory. A resize counts its new size.
 # Workers and child processes inheriting the profiler share the section scope.
-# Static programs, custom allocators and children clearing LD_PRELOAD can bypass it.
+# Recording starts when the profiler initializes in each process, after some
+# library constructors. Static children, custom allocators and children clearing
+# LD_PRELOAD can bypass it.
 #
 # For a comparison, pass a Git revision such as main or HEAD.
 # The optional filter matches part of a test name.
