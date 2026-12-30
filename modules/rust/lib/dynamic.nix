@@ -44,7 +44,7 @@
     nativeBuildInputs = [pkgs.nix.nix-cli];
     passAsFile = ["parameters"];
     inherit parameters plan;
-    lockFile = root + "/Cargo.lock";
+    lockedPackages = builtins.toFile "baseline-packages.json" (builtins.toJSON (map (pkg: removeAttrs pkg ["dependencies"]) locked));
     nixpkgsSrc = nixpkgs.outPath;
     unitsFile = ./units.nix;
     inherit (unitInputs) unitTemplate;

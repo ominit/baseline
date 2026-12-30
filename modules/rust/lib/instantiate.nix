@@ -48,7 +48,7 @@ let
     inherit (params) perf framePointers;
     git.checkouts = lib.mapAttrs (_: restore) params.checkouts;
     data = lib.importJSON (builtins.getEnv "plan");
-    locked = (lib.importTOML (builtins.getEnv "lockFile")).package;
+    locked = lib.importJSON (builtins.getEnv "lockedPackages");
     stale = message: throw "baseline: invalid Cargo plan: ${message}";
   };
   paths = lib.mapAttrs (_: drv: drv.drvPath);
