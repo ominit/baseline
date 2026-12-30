@@ -28,8 +28,8 @@
       outputHashes = lib.listToAttrs (map (crate: lib.nameValuePair "${crate.name}-${crate.version}" crate.hash) crates);
     };
     entry = crate: lib.escapeShellArg "${crate.name}-${crate.version}";
-    place = crate: ''
-      dir=$(${lib.getExe planner} --find-package ${lib.escapeShellArg crate.name} ${checkout})
+    place = index: crate: ''
+      dir=''${dirs[${toString index}]}
       cp --remove-destination ${crateSources}/${entry crate}/{Cargo.toml,.cargo-checksum.json} "$out/checkout/$dir"
       ln -s "$out/checkout/$dir" "$out/crates/"${entry crate}
     '';
@@ -38,7 +38,9 @@
       mkdir -p "$out/crates"
       cp -r ${checkout} "$out/checkout"
       chmod -R u+w "$out/checkout"
-      ${lib.concatMapStrings place crates}
+      ${lib.getExe planner} --find-packages ${checkout} ${lib.escapeShellArgs (map (crate: crate.name) crates)} > dirs
+      mapfile -d "" -t dirs < dirs
+      ${lib.concatStrings (lib.imap0 place crates)}
       substitute ${crateSources}/${entry (builtins.head crates)}/.cargo-config "$out/config.toml" \
         --replace-fail vendored-sources "$out"
       cat >> "$out/config.toml" <<EOF
