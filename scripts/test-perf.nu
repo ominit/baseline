@@ -151,6 +151,13 @@ def sections [test: path] {
             assert ($result.exit_code == 0) $result.stdout
             assert ((open --raw $control) == "enable\ndisable\n") $"unbalanced section: ($name)"
         }
+        for reply in ["ack" "bad\n" "ack\n\u{0}ack!\n"] {
+            $reply | save -f $ack
+            let result = with-env {BASELINE_PERF_PROTOCOL: 1 BASELINE_PERF_CONTROL: $control BASELINE_PERF_ACK: $ack} {
+                ^$test --exact setup | complete
+            }
+            assert ($result.exit_code != 0 and ($result.stdout | str contains "unexpected perf reply")) $result.stdout
+        }
     } finally {
         rm -rf $dir
     }

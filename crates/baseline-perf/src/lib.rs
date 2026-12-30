@@ -1,6 +1,6 @@
 use std::env::var_os;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PROTOCOL: u32 = 1;
@@ -32,13 +32,24 @@ struct Section {
 
 fn send(control: &mut File, ack: &mut BufReader<File>, command: &[u8]) -> io::Result<()> {
     control.write_all(command)?;
-    let mut reply = String::new();
-    ack.read_line(&mut reply)?;
-    match reply.as_str() {
-        "ack\n" | "\0ack\n" => Ok(()),
-        _ => Err(io::Error::new(
+    let mut reply = [0; 5];
+    let mut len = 0;
+    for byte in ack.bytes().take(reply.len()) {
+        let byte = byte?;
+        reply[len] = byte;
+        len += 1;
+        if byte == b'\n' {
+            break;
+        }
+    }
+    match &reply[..len] {
+        b"ack\n" | b"\0ack\n" => Ok(()),
+        bytes => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("unexpected perf reply: {reply:?}"),
+            format!(
+                "unexpected perf reply: {:?}",
+                String::from_utf8_lossy(bytes)
+            ),
         )),
     }
 }
