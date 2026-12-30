@@ -4,17 +4,14 @@
   root,
   manifest,
   localPaths,
+  memberPaths,
   workspaceManifest,
   denySettings,
 }: let
   toToml = import ./to-toml.nix {inherit lib;};
-  memberPaths = manifest.workspace.members;
-  dir = path: toString (root + "/${path}");
-  manifests = paths: lib.genAttrs (map dir paths) (path: lib.importTOML "${path}/Cargo.toml");
-  members = manifests memberPaths;
-  memberManifests = lib.genAttrs memberPaths (path: members.${dir path});
-  otherPaths = builtins.filter (path: !(members ? ${dir path})) localPaths;
-  packages = members // manifests otherPaths;
+  packages = lib.genAttrs localPaths (path: lib.importTOML (root + "/${path}/Cargo.toml"));
+  memberManifests = lib.getAttrs memberPaths packages;
+  otherPaths = lib.subtractLists memberPaths localPaths;
 
   optional = lib.fileset.maybeMissing;
   toSource = files:
@@ -25,7 +22,7 @@
   config = optional (root + "/.cargo");
   lockFile = root + "/Cargo.lock";
   packageFile = path: field: let
-    setting = packages.${dir path}.package.${field} or null;
+    setting = packages.${path}.package.${field} or null;
     inherited = setting.workspace or false;
     file =
       if inherited
@@ -92,7 +89,7 @@
     removeAttrs cargo ["badges" "lints"]
     // lib.optionalAttrs (cargo ? package) {package = withoutDescription cargo.package;};
   workspace = workspaceManifest {
-    members = memberPaths;
+    members = manifest.workspace.members;
     packages = builtins.attrValues packages;
   };
   plannedWorkspace =
@@ -111,15 +108,15 @@
 
   discover = import ./cargo-targets.nix {inherit lib root manifest;};
   memberTargets = lib.mapAttrs discover memberManifests;
-  targets = path: memberTargets.${path} or (discover path packages.${dir path});
+  targets = path: memberTargets.${path} or (discover path packages.${path});
 
   planManifests =
-    forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${dir path};})
+    forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${path};})
     // {"Cargo.toml" = plannedWorkspace;};
   planTargets = forPackages localPaths (path: (targets path).files);
 
-  libName = path: packages.${dir path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${dir path}.package.name);
-  hasBuildScript = path: (packages.${dir path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
+  libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
+  hasBuildScript = path: (packages.${path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
   hasDoctests = path: (targets path).hasDoctests;
 
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
@@ -127,7 +124,7 @@
     cargo =
       if path == "."
       then dependencyWorkspace
-      else plannedManifest packages.${dir path};
+      else plannedManifest packages.${path};
   in
     {
       "Cargo.toml" = toToml (removeAttrs cargo ["bench" "bin" "example" "test"]
@@ -178,10 +175,10 @@ in {
   hasTests = path: (targets path).hasTests;
   doctestScripts =
     lib.optionals (lib.count hasDoctests memberPaths > 1)
-    (map (path: packages.${dir path}.package.name) (builtins.filter hasBuildScript localPaths));
-  packageName = path: packages.${dir path}.package.name;
+    (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));
+  packageName = path: packages.${path}.package.name;
   featureNames = path: let
-    cargo = packages.${dir path};
+    cargo = packages.${path};
     explicit = cargo.features or {};
     hidden = lib.concatLists (builtins.attrValues explicit);
     implicit = table:

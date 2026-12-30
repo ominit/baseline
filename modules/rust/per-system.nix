@@ -31,8 +31,7 @@
   inherit (config.baseline.devShell) stdenv;
 
   manifest = lib.importTOML (root + "/Cargo.toml");
-  memberPaths = manifest.workspace.members;
-  localPaths = import ./lib/local-paths.nix {inherit lib root manifest locked;};
+  inherit (import ./lib/local-paths.nix {inherit lib root manifest locked;}) memberPaths localPaths;
 
   lockedPlan = import ./lib/locked-plan.nix {
     inherit lib root cargoSources cargoConfig rustToolchain perf featureSets;
@@ -61,7 +60,7 @@
 
   workspaceManifest = import ./lib/workspace-manifest.nix {inherit lib manifest;};
   cargoSources = import ./lib/cargo-sources.nix {
-    inherit lib manifest root localPaths workspaceManifest;
+    inherit lib manifest root localPaths memberPaths workspaceManifest;
     inherit (pkgs) runCommand;
     denySettings = cfg.deny.settings;
   };
