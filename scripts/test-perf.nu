@@ -1,7 +1,6 @@
 #!/usr/bin/env nu
 
 use std/assert
-use ../modules/rust/lib/perf-report.nu report
 use test-perf-profile.nu
 use project.nu
 use units.nu
@@ -74,46 +73,6 @@ def --wrapped perf [...args: string]: nothing -> record {
 def results [output: string, name: string]: nothing -> string {
     let block = $output | lines | skip until { $in starts-with $"  test:speed::($name) " }
     $block | first | append ($block | skip 1 | take while { $in starts-with "    " }) | str join "\n"
-}
-
-def verdicts [] {
-    let old = 1..20 | each { {wall: 1000 cpu: 1000 instructions: 10000 memory: 12800} }
-    let new = 1..20 | each { {wall: 1010 cpu: 1000 instructions: 10009 memory: 12288} }
-    let small = report probe {scope: sections old: $old new: $new} true
-    assert ($small =~ 'wall time.*below threshold') $small
-    assert ($small =~ 'CPU time.*no clear change') $small
-    assert ($small =~ 'instructions.*below threshold') $small
-    assert ($small | str contains '12.5 MiB -> 12.0 MiB (-4.0%, below threshold)') $small
-
-    let a = 1..20 | each { {wall: 10000 cpu: 10000 instructions: 10000 memory: 12800} }
-    let b = 1..20 | each { {wall: 6000 cpu: 15000 instructions: 10010 memory: 13824} }
-    let samples = {scope: sections old: $a new: $b}
-    let regular = report probe $samples true
-    assert ($regular | str contains '(-4.00 ms, -40.0%, faster)') $regular
-    let limited = report probe $samples true --min-time-change 5ms
-    assert ($limited | str contains '(-4.00 ms, -40.0%, below threshold)') $limited
-    assert ($limited | str contains '(+5.00 ms, +50.0%, more)') $limited
-    assert (($regular | lines | last 2) == ($limited | lines | last 2)) $limited
-    let reverse = report probe {scope: sections old: $b new: $a} true --min-time-change 5ms
-    assert ($reverse =~ 'wall time.*\+4.00 ms, .*below threshold' and $reverse =~ 'CPU time.*-5.00 ms, .*less') $reverse
-    let exact = report probe {scope: sections old: $old new: $new} true --min-time-change 10us
-    assert ($exact =~ 'wall time.*below threshold' and $exact =~ 'CPU time.*no clear change') $exact
-
-    for case in [
-        [before after verdict];
-        [102400 103424 'below threshold']
-        [12800 13823 'below threshold']
-        [51200 52224 more]
-        [51200 50176 less]
-    ] {
-        let a = $old | update memory $case.before
-        let b = 1..20 | each { {wall: 980 cpu: 1020 instructions: 10010 memory: $case.after} }
-        let output = report probe {scope: sections old: $a new: $b} true
-        assert ($output =~ 'wall time.*faster') $output
-        assert ($output =~ 'CPU time.*more') $output
-        assert ($output =~ 'instructions.*more') $output
-        assert ($output =~ $"memory.*($case.verdict)") $output
-    }
 }
 
 def child-cpu-time [] {
@@ -267,8 +226,6 @@ def test [compare: path, --dynamic] {
 
     let result = perf
     assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
-    let invalid_time = perf --against HEAD --min-time-change -1ms
-    assert ($invalid_time.exit_code == 2 and ($invalid_time.stderr | str contains "--min-time-change")) $invalid_time.stderr
     let result = perf --against missing
     assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
     for rev in [$plain $invalid $unsupported] {
@@ -307,24 +264,26 @@ def test [compare: path, --dynamic] {
     assert ($removed == ['performance test crate baseline-perf is only in HEAD^, not compared']) $result.stdout
     assert ($result.stdout | str contains 'test:other::steady') $result.stdout
     let changing = results $result.stdout changing
-    assert ($changing =~ 'wall time.*faster' and $changing =~ 'memory.*less') $changing
+    assert ($changing =~ 'wall time.*\(-' and $changing =~ 'memory.*\(-') $changing
     let steady = results $result.stdout steady
     assert ($steady =~ 'whole test' and $steady =~ 'CPU time' and $steady =~ 'memory') $steady
 
     let setup = results $result.stdout setup
-    assert ($setup =~ 'setup \(sections\)' and $setup =~ 'wall time.*(no clear change|below threshold)') $setup
-    assert ($setup =~ 'memory.*more') $setup
+    assert ($setup =~ 'setup \(sections\)') $setup
+    let elapsed = $setup | parse -r 'wall time +[\d.]+ ms -> (?<new>[\d.]+) ms' | get 0.new | into float
+    assert ($elapsed < 60) $setup
+    assert ($setup =~ 'memory.*\(\+') $setup
     let workers = results $result.stdout workers
-    assert ($workers =~ 'wall time.*slower' and $workers =~ 'CPU time.*more') $workers
+    assert ($workers =~ 'wall time.*\(\+' and $workers =~ 'CPU time.*\(\+') $workers
     assert ($workers =~ 'CPU time +[0-9.]+ ms') $workers
     if $result.stderr !~ 'Omitting instructions' {
-        assert ($workers =~ 'instructions.*more') $workers
-        let counts = $workers | parse -r 'instructions +(.+?) -> (.+?) ' | first | values | str replace -ar '\D' '' | into int
+        assert ($workers =~ 'instructions.*\(\+') $workers
+        let counts = $workers | parse -r 'instructions +(.+?) -> (.+?) ' | first | values | str replace -a ',' '' | into float
         let ratio = $counts.1 / $counts.0
         assert ($counts.0 > 12_000_000 and $ratio > 1.9 and $ratio < 2.1) $workers
     }
     let one_side = results $result.stdout one_side
-    assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*slower') $one_side
+    assert ($one_side =~ 'whole test, only one revision used sections' and $one_side =~ 'wall time.*\(\+') $one_side
     assert ($result.stderr !~ 'Events (enabled|disabled)') $result.stderr
     assert ("  test:speed::added isn't in HEAD^, not compared" in $lines) $result.stdout
     assert (not ($result.stdout | str contains 'ignored')) $result.stdout
@@ -336,13 +295,8 @@ def test [compare: path, --dynamic] {
     assert (not ($result.stdout | str contains 'test:speed::steady')) $result.stdout
     let result = perf --against HEAD changing
     let changing = results $result.stdout changing
-    assert ($changing =~ 'wall time.*slower' and $changing =~ 'memory.*more') $changing
+    assert ($changing =~ 'wall time.*\(\+' and $changing =~ 'memory.*\(\+') $changing
     assert (not ($result.stdout | str contains 'steady')) $result.stdout
-
-    let limited = perf --against HEAD changing --min-time-change 1min
-    assert ($limited.exit_code == 0) $limited.stderr
-    let changing = results $limited.stdout changing
-    assert ($changing =~ "wall time.*below threshold" and $changing =~ "memory.*more") $changing
 
     write-tests --broken
     let marker = $env.PWD | path dirname | path join marker
@@ -363,7 +317,6 @@ def test [compare: path, --dynamic] {
 # Adds performance tests to a generated workspace and checks what `baseline perf`
 # says about changes to them. Run it from `nix develop`.
 def main [--dynamic] {
-    verdicts
     test-perf-profile
     child-cpu-time
     let root = $env.FILE_PWD | path dirname

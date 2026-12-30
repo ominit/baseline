@@ -2,7 +2,7 @@ const runs = 20
 
 # Compare, list or profile performance tests.
 #
-#   baseline perf --against REV [test-name-filter] [--min-time-change 5ms]
+#   baseline perf --against REV [test-name-filter]
 #   baseline perf --against HEAD parse
 #   baseline perf list [filter]
 #   baseline perf run TEST [--runs N]
@@ -12,7 +12,7 @@ const runs = 20
 # the working copy (20 runs by default). Profile samples user-space CPU
 # hotspots (one run by default). Increase --runs for short workloads.
 # With --against, profile compares estimated self CPU time per run, not
-# wall time or a regression verdict. Both sides use the same measurement scope.
+# wall time. Both sides use the same measurement scope.
 # --by-object groups samples by the executable or shared library where the CPU
 # was executing, not the process that loaded it. Use it instead of a function view.
 # Long function names are shortened for display only. Use --full-names to see them.
@@ -35,9 +35,6 @@ const runs = 20
 # section or section_async, only those sections count toward time and
 # instructions. Sections add up. Memory always includes setup.
 #
-# "no clear change" means the difference is within the variation between runs.
-# "below threshold" means a clear difference fell short of the minimum.
-# Wall and CPU time need 2% and --min-time-change (default 0ms). Instructions need 0.1%, memory 2% and 1 MiB.
 # Linux perf must be allowed to count events. Check kernel.perf_event_paranoid if it can't.
 #
 # If both sides build the same test binaries, it prints "unchanged" and times
@@ -55,17 +52,12 @@ const runs = 20
 def "main perf" [
     test?: string # Only tests with this in their name.
     --against: string # Required. Git revision to compare with.
-    --min-time-change: duration = 0ns
 ] {
     if $against == null {
         print -e "Pass --against <revision>, the git revision to compare your working copy with. See --help."
         exit 2
     }
-    if $min_time_change < 0ns {
-        print -e "--min-time-change must be a non-negative duration, for example 5ms."
-        exit 2
-    }
-    with-project perf {|tmp config| compare $tmp $config $against $test $min_time_change }
+    with-project perf {|tmp config| compare $tmp $config $against $test }
 }
 
 def revision-checks [git: path, against: string] {
@@ -88,7 +80,7 @@ def revision-drv [checks: string, name: string, target: string] {
     nix eval --json $checks --apply $query | from json
 }
 
-def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>, min_time_change: duration]: nothing -> int {
+def compare [tmp: path, config: record, against: string, filter: oneof<string, nothing>]: nothing -> int {
     let checks = revision-checks $config.git $against
     if $checks == null { return 2 }
     let crates = $config.crates
@@ -166,7 +158,7 @@ def compare [tmp: path, config: record, against: string, filter: oneof<string, n
                 $failed = true
                 continue
             }
-            print (report $test.id $samples ("instructions" in $events) --min-time-change $min_time_change)
+            print (report $test.id $samples ("instructions" in $events))
         }
         let ids = $shared | get id
         for test in ($new | where id not-in $ids) { print $"  ($test.id) isn't in ($against), not compared" }
