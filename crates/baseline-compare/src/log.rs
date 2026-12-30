@@ -24,13 +24,13 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
             rest = after;
             continue;
         }
-        let end = closing_backtick(after).ok_or_else(|| {
+        let (end, words) = split_command(after).ok_or_else(|| {
             format!(
                 "no closing backtick that ends a command after {}",
                 excerpt(after)
             )
         })?;
-        commands.push(command(&after[..end])?);
+        commands.push(command(&after[..end], words)?);
         rest = &after[end + 1..];
     }
     Ok(commands)
@@ -38,17 +38,17 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
 
 /// The backtick that ends a command: the first at the end of a line after which what came before
 /// splits into words, since a quoted value can have a backtick at the end of one of its lines.
-fn closing_backtick(text: &str) -> Option<usize> {
-    text.match_indices('`')
-        .map(|(index, _)| index)
-        .find(|&index| {
-            matches!(text[index + 1..].chars().next(), None | Some('\n' | '\r'))
-                && shlex::split(&text[..index]).is_some()
-        })
+fn split_command(text: &str) -> Option<(usize, Vec<String>)> {
+    text.match_indices('`').find_map(|(index, _)| {
+        if matches!(text[index + 1..].chars().next(), None | Some('\n' | '\r')) {
+            shlex::split(&text[..index]).map(|words| (index, words))
+        } else {
+            None
+        }
+    })
 }
 
-fn command(text: &str) -> Result<Command, String> {
-    let words = shlex::split(text).ok_or_else(|| format!("can't split {}", excerpt(text)))?;
+fn command(text: &str, words: Vec<String>) -> Result<Command, String> {
     let mut words = words.into_iter();
     let mut env = BTreeMap::new();
     for word in words.by_ref() {
