@@ -85,6 +85,20 @@ def verdicts [] {
     assert ($small =~ 'instructions.*below threshold') $small
     assert ($small | str contains '12.5 MiB -> 12.0 MiB (-4.0%, below threshold)') $small
 
+    let a = 1..20 | each { {wall: 10000 cpu: 10000 instructions: 10000 memory: 12800} }
+    let b = 1..20 | each { {wall: 6000 cpu: 15000 instructions: 10010 memory: 13824} }
+    let samples = {scope: sections old: $a new: $b}
+    let regular = report probe $samples true
+    assert ($regular | str contains '(-4.00 ms, -40.0%, faster)') $regular
+    let limited = report probe $samples true --min-time-change 5ms
+    assert ($limited | str contains '(-4.00 ms, -40.0%, below threshold)') $limited
+    assert ($limited | str contains '(+5.00 ms, +50.0%, more)') $limited
+    assert (($regular | lines | last 2) == ($limited | lines | last 2)) $limited
+    let reverse = report probe {scope: sections old: $b new: $a} true --min-time-change 5ms
+    assert ($reverse =~ 'wall time.*\+4.00 ms, .*below threshold' and $reverse =~ 'CPU time.*-5.00 ms, .*less') $reverse
+    let exact = report probe {scope: sections old: $old new: $new} true --min-time-change 10us
+    assert ($exact =~ 'wall time.*below threshold' and $exact =~ 'CPU time.*no clear change') $exact
+
     for case in [
         [before after verdict];
         [102400 103424 'below threshold']
@@ -246,6 +260,8 @@ def test [compare: path, --dynamic] {
 
     let result = perf
     assert ($result.exit_code == 2 and ($result.stderr | str contains 'Pass --against')) $result.stderr
+    let invalid_time = perf --against HEAD --min-time-change -1ms
+    assert ($invalid_time.exit_code == 2 and ($invalid_time.stderr | str contains "--min-time-change")) $invalid_time.stderr
     let result = perf --against missing
     assert ($result.exit_code == 2 and ($result.stderr | str contains "no revision 'missing'")) $result.stderr
     for rev in [$plain $invalid $unsupported] {
@@ -315,6 +331,11 @@ def test [compare: path, --dynamic] {
     let changing = results $result.stdout changing
     assert ($changing =~ 'wall time.*slower' and $changing =~ 'memory.*more') $changing
     assert (not ($result.stdout | str contains 'steady')) $result.stdout
+
+    let limited = perf --against HEAD changing --min-time-change 1min
+    assert ($limited.exit_code == 0) $limited.stderr
+    let changing = results $limited.stdout changing
+    assert ($changing =~ "wall time.*below threshold" and $changing =~ "memory.*more") $changing
 
     write-tests --broken
     let marker = $env.PWD | path dirname | path join marker
