@@ -87,6 +87,9 @@ def local-tests [
         return 2
     }
     let selected = if ($exact | is-empty) { $matches.0 } else { $exact.0 }
+    if $action == "allocs" {
+        return (allocations $tmp $selected --full-names=$full_names)
+    }
     let count = if $repeats == 1 { "1 run" } else { $"($repeats) runs" }
     if $action == "run" {
         let events = available-events $config.timer

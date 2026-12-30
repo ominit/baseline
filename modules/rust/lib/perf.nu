@@ -5,6 +5,7 @@ const runs = 20
 #   baseline perf --against REV [test-name-filter]
 #   baseline perf --against HEAD parse
 #   baseline perf list [filter]
+#   baseline perf allocs TEST [--full-names]
 #   baseline perf run TEST [--runs N]
 #   baseline perf profile TEST [--runs N] [--against REV] [--by-object | --callers] [--full-names]
 #
@@ -19,6 +20,11 @@ const runs = 20
 # --callers builds Rust code with frame pointers and keeps symbols. Both
 # revisions need this support when comparing. Arrows point from the sampled
 # function to up to four callers. Inlining and prebuilt libraries can hide frames.
+#
+# Allocs runs once with frame pointers and reports successful glibc allocation
+# calls and requested bytes, not retained memory. A resize counts its new size.
+# Workers and child processes inheriting the profiler share the section scope.
+# Static programs, custom allocators and children clearing LD_PRELOAD can bypass it.
 #
 # For a comparison, pass a Git revision such as main or HEAD.
 # The optional filter matches part of a test name.

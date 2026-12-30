@@ -73,6 +73,7 @@ in {
       grep -F 'baseline perf list' help
       grep -F 'baseline perf run' help
       grep -F 'baseline perf profile' help
+      grep -F 'baseline perf allocs' help
       baseline help perf | grep -F 'baseline perf --against'
       baseline help fuzz | grep -F 'baseline fuzz --schedules'
       nu -n "$src/scripts/test-fuzz-failures.nu"

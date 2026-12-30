@@ -3,6 +3,7 @@
   pkgs,
   system,
   timeTest,
+  allocTest,
   perf,
   testBinaries,
   callerBinaries,
@@ -21,13 +22,13 @@
       upstream.packages.x86_64-linux.rewind.withKernelConfig "CONFIG_SECURITY_LANDLOCK=y"
   '';
   config = name: data: pkgs.writeText "baseline-${name}.json" (builtins.toJSON data);
-  performance = bundles:
+  performance = timer: bundles:
     config "perf" {
       git = lib.getExe pkgs.gitMinimal;
       timer =
         if perf == []
         then null
-        else toString timeTest;
+        else toString timer;
       crates = lib.genAttrs perf (name: let
         inherit (testSettings name) inputs env;
       in {
@@ -39,15 +40,17 @@ in {
   package = pkgs.writers.writeNuBin "baseline" ''
     const system = "${system}"
     use ${./perf-report.nu} [report medians]
-    use ${./perf-profile.nu} [parse-profile hotspots]
+    use ${./perf-profile.nu} [parse-profile hotspots labels]
     ${builtins.readFile ./cli.nu}
     ${builtins.readFile ./perf.nu}
     ${builtins.readFile ./perf-local.nu}
+    ${builtins.readFile ./perf-allocs.nu}
     ${builtins.readFile ./fuzz.nu}
   '';
   commandData = {
-    perf = performance testBinaries;
-    perf-callers = performance callerBinaries;
+    perf = performance timeTest testBinaries;
+    perf-callers = performance timeTest callerBinaries;
+    perf-allocs = performance allocTest callerBinaries;
     fuzz = config "fuzz" {
       inherit vm enabled;
       engine = toString engine;

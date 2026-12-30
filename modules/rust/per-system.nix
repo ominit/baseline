@@ -100,7 +100,7 @@
       members = memberPaths;
     };
   };
-  inherit (import ./lib/run-tests.nix {inherit lib pkgs;}) runTests timeTest;
+  inherit (import ./lib/run-tests.nix {inherit lib pkgs;}) runTests timeTest allocTest;
   vm = {
     cores = 2;
     memSize = 2048;
@@ -246,7 +246,7 @@
     };
 
   cli = import ./lib/cli.nix {
-    inherit lib pkgs system timeTest perf testBinaries callerBinaries testSettings guests vm;
+    inherit lib pkgs system timeTest allocTest perf testBinaries callerBinaries testSettings guests vm;
     inherit (inputs) rewind;
   };
   denyConfig = (pkgs.formats.toml {}).generate "deny.toml" cfg.deny.settings;

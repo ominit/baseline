@@ -12,6 +12,7 @@ const work = path self test-perf/speed.rs
 const timer_source = path self ../modules/rust/lib/time-test.c
 
 const child_source = path self test-perf/child.c
+const fixtures = path self test-perf
 
 def commit [message: string] {
     git add --all
@@ -122,6 +123,40 @@ def sections [test: path] {
     } finally {
         rm -rf $dir
     }
+}
+
+def allocations [] {
+    mkdir crates/speed/src/bin
+    cp ($fixtures | path join alloc-child.rs) crates/speed/src/bin/alloc-child.rs
+    cp ($fixtures | path join allocations.rs) crates/speed/tests/allocations.rs
+    git add crates/speed
+    project relock
+
+    for name in [steady ignored missing] {
+        let result = perf allocs $name
+        assert ($result.exit_code == 2) $result.stderr
+    }
+    let whole = perf allocs allocation_whole
+    assert ($whole.exit_code == 0 and $whole.stdout =~ 'whole test') $whole.stderr
+    assert ($whole.stdout =~ '900,001 +1 +allocations::allocate') $whole.stdout
+
+    let cancelled = perf allocs allocation_async
+    assert ($cancelled.exit_code == 0) $cancelled.stderr
+    assert ($cancelled.stdout =~ '1 allocation call, 128 requested bytes') $cancelled.stdout
+    let empty = perf allocs allocation_empty
+    assert ($empty.exit_code == 0 and $empty.stdout =~ '0 allocation calls, 0 requested bytes') $empty.stderr
+    let sections = perf allocs speed::test:allocations::allocation_sections
+    assert ($sections.exit_code == 0) $sections.stderr
+    assert ($sections.stdout =~ '3 allocation calls, 2,048 requested bytes') $sections.stdout
+    assert ($sections.stdout =~ '1,024 +2 +allocations::allocate') $sections.stdout
+
+    let workers = perf allocs allocation_workers
+    assert ($workers.exit_code == 0) $workers.stderr
+    assert ($workers.stdout =~ '409,600 +400 +allocations::allocate') $workers.stdout
+    let child = perf allocs allocation_child --full-names
+    assert ($child.exit_code == 0) $child.stderr
+    assert ($child.stdout =~ '10 allocation calls, 20,480 requested bytes') $child.stdout
+    assert ($child.stdout =~ '20,480 +10 +alloc_child::child_work \[alloc-child\]') $child.stdout
 }
 
 def profiles [] {
@@ -314,6 +349,8 @@ def test [compare: path, --dynamic] {
     open --raw flake.nix | str replace "packages = crates;" $"packages = crates; baseline.rust.tests.speed.env.MARKER = \"($marker)\";" | save -f flake.nix
     let broken = perf run speed::test:speed::added --runs 2
     assert ($broken.exit_code == 1 and ($broken.stderr | str contains "broken test")) $broken.stderr
+    let failed = perf allocs speed::test:speed::added
+    assert ($failed.exit_code == 1 and $failed.stderr =~ "broken test") $failed.stderr
     let profile = perf profile added_inconsistent
     assert ($profile.exit_code == 1 and ($profile.stderr | str contains "No section was measured")) $profile.stderr
     rm -f $marker
@@ -341,6 +378,7 @@ def main [--dynamic] {
         do {
             cd $dir
             test ($bin | path join baseline-compare) --dynamic=$dynamic
+            allocations
         }
         let renamed = $tmp | path join "workspace %20"
         mv $dir $renamed

@@ -5,6 +5,7 @@
 #   baseline perf run TEST [--runs N]            Measure one working-copy test.
 #   baseline perf profile TEST [--runs N]        Sample CPU hotspots in one release test.
 #     --against REV compares hotspots. --callers rebuilds with frame pointers.
+#   baseline perf allocs TEST                  Find functions that request the most heap bytes.
 #   baseline fuzz --schedules 10 [--crate NAME]   Look for races and deadlocks in a VM.
 #   baseline help perf                            Show measurement rules and examples.
 #   baseline help fuzz                            Show VM requirements and replay details.

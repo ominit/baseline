@@ -33,6 +33,19 @@
         CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml")
     }
   '';
+  prepareTest = ''
+    ${prepare}
+    load_env "$2"
+    test="$binaries/tests/$2"
+    if [ $# = 2 ]; then
+      tests=$("''${test_env[@]}" "$test" --list --format terse)
+      ignored=$("''${test_env[@]}" "$test" --list --ignored --format terse)
+      grep ': test$' <<< "$tests" | grep -vxF -f <(echo "''${ignored:-:}") || true
+      exit
+    fi
+
+    results=$(mktemp -d)
+  '';
   skipSeen = ''
     if [[ -v seen[''${test##*/}] ]]; then continue; fi
     seen[''${test##*/}]=1
@@ -68,23 +81,26 @@ in {
       ''
     );
 
+  allocTest = let
+    allocs = import ./allocs {inherit pkgs;};
+  in
+    pkgs.writeShellScript "baseline-alloc-test" ''
+      ${prepareTest}
+      if ! "''${test_env[@]}" ${allocs}/run ${allocs}/record.so "$results" "$test" "$3" \
+        > "$results/sites" 2> "$results/log"; then
+        cat "$results/log" >&2
+        exit 1
+      fi
+      ${pkgs.binutils-unwrapped}/bin/c++filt -s rust -i < "$results/sites"
+    '';
+
   timeTest = pkgs.writeShellScript "baseline-time-test" ''
     stat=(${lib.getExe pkgs.perf} stat --no-big-num --hybrid-merge)
     if [ $# = 1 ]; then
       exec "''${stat[@]}" -e "$1" -o /dev/stdout -- ${pkgs.coreutils}/bin/true
     fi
 
-    ${prepare}
-    load_env "$2"
-    test="$binaries/tests/$2"
-    if [ $# = 2 ]; then
-      tests=$("''${test_env[@]}" "$test" --list --format terse)
-      ignored=$("''${test_env[@]}" "$test" --list --ignored --format terse)
-      grep ': test$' <<< "$tests" | grep -vxF -f <(echo "''${ignored:-:}") || true
-      exit
-    fi
-
-    results=$(mktemp -d)
+    ${prepareTest}
     if [ "$5" = whole ] && [ "$4" != profile ]; then
       "''${test_env[@]}" ${wholeTest} "$4" "$test" "$3" 2>"$results/log" || {
         status=$?
