@@ -57,7 +57,16 @@ def allocations [tmp: path, selected: record, --full-names]: nothing -> int {
         print -e $"Could not resolve the caller of ($missing.calls | math sum) allocation calls."
     }
     print "           Bytes         Calls  Function [object]"
-    for row in ($rows | first 20 | labels --full-names=$full_names) {
+    let top = $rows | first 20 | labels --full-names=$full_names
+    let rest = $rows | skip ($top | length)
+    let report = if ($rest | is-empty) { $top } else {
+        $top | append {
+            bytes: ($rest.bytes | math sum)
+            calls: ($rest.calls | math sum)
+            label: $"Other locations: ($rest | length)"
+        }
+    }
+    for row in $report {
         let bytes = $row.bytes | into string --group-digits | fill --alignment right --width 16
         let calls = $row.calls | into string --group-digits | fill --alignment right --width 12
         print $"($bytes)  ($calls)  ($row.label)"

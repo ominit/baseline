@@ -140,6 +140,11 @@ def allocations [] {
     assert ($whole.exit_code == 0 and $whole.stdout =~ 'whole test') $whole.stderr
     assert ($whole.stdout =~ '900,001 +1 +allocations::allocate') $whole.stdout
 
+    let total = $whole.stdout | lines | get 1
+    let rows = $whole.stdout | str replace -a "," "" | lines | skip 3
+        | parse -r '^\s*(?<bytes>\d+)\s+(?<calls>\d+)\s+' | into int bytes calls
+    assert equal $total $"($rows.calls | math sum | into string --group-digits) allocation calls, ($rows.bytes | math sum | into string --group-digits) requested bytes"
+
     let cancelled = perf allocs allocation_async
     assert ($cancelled.exit_code == 0) $cancelled.stderr
     assert ($cancelled.stdout =~ '1 allocation call, 4,096 requested bytes') $cancelled.stdout
