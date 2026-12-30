@@ -19,13 +19,15 @@ def commit [message: string] {
 }
 
 def add-crate [] {
-    mkdir crates/speed/src crates/speed/tests crates/baseline-perf
+    mkdir crates/speed/src crates/speed/tests crates/baseline-perf/tests
     cp -r $library crates/baseline-perf/src
     '[package]
 name = "baseline-perf"
 version = "0.1.0"
 edition = "2024"
 ' | save crates/baseline-perf/Cargo.toml
+    '#[test] fn steady() {}
+#[test] fn steady_more() {}' | save crates/baseline-perf/tests/local.rs
     '[package]
 name = "speed"
 version = "0.1.0"
@@ -186,6 +188,13 @@ def test [compare: path, --dynamic] {
     'compile_error!("broken profile build");' | save -a crates/speed/tests/speed.rs
     commit 'Break the previous profile build'
     let broken_profile = git rev-parse HEAD | str trim
+    let exact = "baseline-perf::test:local::steady"
+    let run = perf run $exact --runs 1
+    assert ($run.exit_code == 0 and ($run.stdout | str contains $exact)) $run.stderr
+    let profile = perf profile $exact --against HEAD --callers
+    assert ($profile.exit_code == 0 and ($profile.stdout | str contains "unchanged")) $profile.stderr
+    let partial_id = perf run baseline-perf::test:local::stead
+    assert ($partial_id.exit_code == 1 and ($partial_id.stderr | str contains "broken profile build")) $partial_id.stderr
     write-tests
     let partial = revision 'test-baseline-perf.perf = null;'
     let invalid = revision 'test-speed.perf = ./.;'
@@ -197,6 +206,8 @@ def test [compare: path, --dynamic] {
     assert ($mixed.stderr | str contains "baseline-perf isn't a performance test crate") $mixed.stderr
     let both = perf --against HEAD
     assert ($both.exit_code == 0 and ($both.stdout | str contains "unchanged")) $both.stderr
+    let ambiguous = perf run steady
+    assert ($ambiguous.exit_code == 2 and ($ambiguous.stderr | str contains $exact) and ($ambiguous.stderr | str contains "speed::test:speed::steady")) $ambiguous.stderr
 
     $flake | save -f flake.nix
     if not $dynamic {

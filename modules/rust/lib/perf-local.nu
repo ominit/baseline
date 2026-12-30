@@ -38,6 +38,17 @@ def "main perf profile" [
     }
 }
 
+def matching-tests [tmp: path, config: record, crates: record, filter: oneof<string, nothing>] {
+    let built = build-tests (mktemp -d --tmpdir-path $tmp) ($crates | values | get binaries)
+    $crates | items {|name settings|
+        let side = test-side $config $built $name $settings.binaries
+        tests $tmp $side | each {|test|
+            let id = $"($name)::($test.id)"
+            if $filter == null or $filter in $id { {id: $id crate: $name test: $test side: $side} }
+        }
+    } | flatten
+}
+
 def local-tests [
     tmp: path, config: record, filter: oneof<string, nothing>, action: string, repeats: int
     --against: oneof<string, nothing>
@@ -51,14 +62,18 @@ def local-tests [
     }
     let checks = if $against != null { revision-checks $config.git $against }
     if $against != null and $checks == null { return 2 }
-    let built = build-tests $tmp ($config.crates | values | get binaries)
-    let matches = $config.crates | items {|name settings|
-        let side = test-side $config $built $name $settings.binaries
-        tests $tmp $side | each {|test|
-            let id = $"($name)::($test.id)"
-            if $filter == null or $filter in $id { {id: $id crate: $name test: $test side: $side} }
-        }
-    } | flatten
+    let crates = $config.crates
+    let name = if $action != "list" and ($crates | columns | length) > 1 {
+        $filter | parse '{crate}::{kind}:{target}::{test}' | get -o 0.crate
+    }
+    let targeted = $name != null and $name in $crates
+    let first = if $targeted { $crates | select $name } else { $crates }
+    let matches = matching-tests $tmp $config $first $filter
+    let exact = $matches | where id == $filter
+    let matches = if $targeted and ($exact | length) != 1 {
+        let others = matching-tests $tmp $config ($crates | reject $name) $filter
+        $matches | append $others | sort-by crate
+    } else { $matches }
     if ($matches | is-empty) {
         print -e "No matching performance tests."
         return 2
@@ -67,7 +82,6 @@ def local-tests [
         print ($matches.id | str join "\n")
         return 0
     }
-    let exact = $matches | where id == $filter
     if ($matches | length) > 1 and ($exact | length) != 1 {
         print -e $"Choose one performance test:\n($matches.id | str join "\n")"
         return 2
