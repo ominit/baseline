@@ -49,7 +49,7 @@
   patches = names (map (lib.filterAttrs (_: dep: dep ? path)) (builtins.attrValues (manifest.patch or {})));
 in {
   memberSources = name: buildSources [name];
-  featureSources = name: testSources [name];
+  inherit testSources;
   scriptSources = scriptPackages:
     lib.unique (buildSources (scriptDeps ++ patches) ++ lib.concatMap (name: map (package: package.path) local.${name}) scriptPackages);
 }

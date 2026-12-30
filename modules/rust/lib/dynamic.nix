@@ -57,14 +57,18 @@
   inherit (import ./member-source.nix {
     inherit lib root locked;
     localPaths = paths;
-  }) memberSources featureSources scriptSources;
+  }) memberSources testSources scriptSources;
   drvFile = name: args: command:
-    pkgs.runCommand "${name}.drv" (args
+    derivation (removeAttrs args ["nativeBuildInputs"]
       // {
+        name = "${name}.drv";
+        inherit (pkgs.stdenv.buildPlatform) system;
+        builder = pkgs.runtimeShell;
+        args = ["-ec" command];
+        PATH = lib.makeBinPath ([pkgs.coreutils] ++ args.nativeBuildInputs or []);
         outputHashMode = "text";
         outputHashAlgo = "sha256";
-      })
-    command;
+      });
   generateDrv = name: inputs: dependencies: dirs: extra:
     drvFile name (inputs
       // extra
@@ -76,7 +80,7 @@
       path=$(${instantiate} --raw)
       cp "$path" "$out"
     '';
-  makeGraph = profile: withPaths: let
+  makeGraph = profile: let
     inputs =
       environment
       // {
@@ -90,20 +94,22 @@
       '';
     dependencies = generate "dependencies" {};
     pathsDrv = generateDrv "baseline-${profile}-doctest-paths" inputs dependencies (scriptSources doctestScripts) {collectPaths = true;};
-    graph = generate "graph" ({
+    doctestInputs = lib.optionalAttrs (profile == "test" && doctestScripts != []) {
+      doctestPaths = builtins.outputOf pathsDrv.outPath "out";
+    };
+    graph = generate "graph" (doctestInputs
+      // {
         inherit dependencies;
         localSources = planningInput (
           if featurePlans ? ${profile}
-          then lib.getAttrs (featureSources featurePlans.${profile}.name) sources
+          then lib.getAttrs (testSources [featurePlans.${profile}.name]) sources
+          else if profile == "perf"
+          then lib.getAttrs (testSources unitInputs.perf) sources
           else sources
         );
-      }
-      // lib.optionalAttrs (withPaths && doctestScripts != []) {
-        doctestPaths = builtins.outputOf pathsDrv.outPath "out";
       });
-  in {inherit inputs dependencies graph;};
-  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf" ++ builtins.attrNames featurePlans) (profile: makeGraph profile (profile == "test"));
-  plainTests = makeGraph "test" false;
+  in {inherit inputs dependencies graph doctestInputs;};
+  graphs = lib.genAttrs (["release" "test"] ++ lib.optional (unitInputs.perf != []) "perf" ++ builtins.attrNames featurePlans) makeGraph;
   dynamic = group: name: drv: let
     output =
       if builtins ? outputOf
@@ -141,13 +147,15 @@
         build = (package name version) // {inherit version;};
       }
       // lib.optionalAttrs (hasTests path) {
-        testBinaries = select (
+        testBinaries = let
+          bundle = "${name}-tests-${version}";
+          doctests = hasDoctests path;
+          dirs = testSources [name] ++ lib.optionals doctests (scriptSources []);
+          extra = {member = name;} // lib.optionalAttrs doctests graphs.test.doctestInputs;
+        in
           if builtins.elem name unitInputs.perf
-          then graphs.perf
-          else if hasDoctests path
-          then graphs.test
-          else plainTests
-        ) "${name}-tests-${version}" ["tests" name];
+          then select graphs.perf bundle ["tests" name]
+          else dynamic graphs.test bundle (generateDrv bundle graphs.test.inputs graphs.test.dependencies dirs extra);
       });
 in
   lib.mapAttrs (profile: group: {log = select group (lib.strings.sanitizeDerivationName "baseline-${profile}.log") ["logs" profile];}) graphs

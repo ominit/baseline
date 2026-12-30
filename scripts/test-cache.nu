@@ -200,6 +200,32 @@ def dynamic-tools [baseline: path, tmp: path, original: record] {
     $flake | save -f flake.lock
 }
 
+def test-wrappers [] {
+    const file = path self units.nix
+    nix eval --json --impure --file $file --argstr project $"path:($env.PWD)" benchmark.wrappers.tests | from json
+}
+
+def test-selectors [tmp: path] {
+    open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
+            baseline.rust.tests.crate-0002.perf = true;
+            baseline.rust.tests.crate-0007.perf = true;' | save -f flake.nix
+    let project = $"path:($env.PWD)"
+    let graph = units rebuilds $project ($tmp | path join test-graph) --bundles
+    let selectors = test-wrappers
+    let names = [crate-0000 crate-0002 crate-0007 crate-0009]
+    let drvs = $names | each {|name| $selectors | get $name }
+    let expected = $drvs | each {|drv| $graph.bundles | get $drv }
+    let outputs = nix build --no-link --json ...($drvs | append $expected | each { $in + "^out" }) | from json
+    for pair in ($outputs | first ($names | length) | zip ($outputs | skip ($names | length))) {
+        assert (($pair.0.outputs.out | path expand) == $pair.1.outputs.out) "selected test bundle differs from the full graph"
+    }
+    let file = 'crates/crate-0009/src/lib.rs'
+    "\nconst _: u32 = 2;\n" | save -a $file
+    let edited = test-wrappers
+    assert ($selectors.crate-0009 != $edited.crate-0009)
+    assert (($selectors | reject crate-0009) == ($edited | reject crate-0009)) "leaf edit invalidated an unrelated test selector"
+}
+
 def dynamic [baseline: path, bin: path, tmp: path, locked: record, --runs: int] {
     let dir = $tmp | path join dynamic
     project generate $bin $baseline $dir 0 10 --dynamic
@@ -248,6 +274,7 @@ def dynamic [baseline: path, bin: path, tmp: path, locked: record, --runs: int] 
     let added = units generated $dir
     assert ($added.plan != $files.plan) 'a new integration test reused the old plan'
     assert ('crate-0009 test:added test' in $added.paths.test) 'Cargo did not discover the new integration test'
+    test-selectors $tmp
 }
 
 def dynamic-registry [dir: path] {
@@ -265,7 +292,11 @@ def dynamic-registry [dir: path] {
     assert ('memchr@2.8.4 lib' in $release.release and 'test' not-in $release) 'expected only release dependencies'
     assert ('memchr@2.8.4 lib' in $test.test and 'release' not-in $test) 'expected only test dependencies'
     assert ('helper lib' not-in $test.test) 'path dependency cached without its source'
+    let tests = test-wrappers
     "\n" | save -a helper/src/lib.rs
+    let edited = test-wrappers
+    assert ($tests.crate-0009 != $edited.crate-0009)
+    assert (($tests | reject crate-0009) == ($edited | reject crate-0009)) "dev dependency invalidated an unrelated test selector"
     let changed = units generated $copy
     assert ($start.dependencies == $changed.dependencies) 'path dependency edit invalidated registry units'
     assert ($package == (nix eval --raw .#crate-0009.drvPath)) 'dev dependency edit invalidated a release package'

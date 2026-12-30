@@ -72,7 +72,10 @@ in
   else if builtins.getEnv "collectPaths" == "1"
   then units.${profile}.pathInputs.drvPath
   else if member != ""
-  then units.members.${member}.build.drvPath
+  then
+    if release
+    then units.members.${member}.build.drvPath
+    else built.${member}.testBinaries.drvPath or (throw "baseline: no Cargo tests for ${member}")
   else {
     ${profile} = paths units.${profile}.units;
     ${
