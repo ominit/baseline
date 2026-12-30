@@ -4,7 +4,8 @@ use serde_json::json;
 
 use super::{
     allows_unused_pub, applies_to, assertion_args, codegen_args, doctest_paths, files,
-    library_paths, proc_macro_env, record_runtime_dirs, search_paths, strip_args,
+    has_link_directives, library_paths, proc_macro_env, record_runtime_dirs, search_paths,
+    strip_args,
 };
 use crate::host::DYLIB_PATH;
 use crate::info::Dep;
@@ -181,6 +182,31 @@ fn rustc_loads_proc_macros_with_their_internal_native_libraries() {
     let script = dep("script", json!({"nativeDirs": ["script/out"]}));
     proc_macro_env(&mut rustc, &[&script, &macros]).unwrap();
     assert_eq!(rustc.env[DYLIB_PATH], "existing:run/out/lib");
+}
+
+#[test]
+fn only_link_directives_need_to_reach_dependents() {
+    let mut run = dep(
+        "run",
+        json!({
+            "cfgs": ["configured"],
+            "env": [["VERSION", "1"]],
+            "metadata": [["include", "out/include"]],
+            "libraryPaths": [],
+            "libraryLinks": [],
+            "linkerArgs": [],
+        }),
+    );
+    assert!(!has_link_directives(&run));
+    for (key, values) in [
+        ("libraryPaths", json!(["native=out/lib"])),
+        ("libraryLinks", json!(["static=helper"])),
+        ("linkerArgs", json!([["cdylib", "-Wl,--as-needed"]])),
+    ] {
+        run.info[key] = values;
+        assert!(has_link_directives(&run));
+        run.info[key] = json!([]);
+    }
 }
 
 #[test]

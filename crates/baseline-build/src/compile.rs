@@ -188,17 +188,15 @@ fn split<'a>(unit: &Unit, deps: &'a [Dep]) -> (Vec<&'a Dep>, Vec<&'a Dep>) {
 }
 
 fn search_paths<'a>(compiled: &[&'a Dep]) -> Vec<&'a str> {
-    let mut paths = Vec::new();
-    for dep in compiled {
-        if dep.kind() == "build-script" {
-            continue;
-        }
-        paths.push(dep.out.as_str());
-        if dep.info["procMacro"] != true {
-            paths.extend(dep.strings("searchPaths"));
-        }
-    }
-    unique(paths)
+    unique(
+        compiled
+            .iter()
+            .filter(|dep| dep.kind() != "build-script")
+            .flat_map(|dep| {
+                let inherited = (dep.info["procMacro"] != true).then(|| dep.strings("searchPaths"));
+                std::iter::once(dep.out.as_str()).chain(inherited.into_iter().flatten())
+            }),
+    )
 }
 
 fn extern_name<'a>(unit: &'a Unit, dep: &'a Dep) -> &'a str {
@@ -247,6 +245,12 @@ fn extern_args(unit: &Unit, target: &Target, compiled: &[&Dep]) -> Vec<String> {
     args
 }
 
+fn has_link_directives(run: &Dep) -> bool {
+    run.strings("libraryPaths").next().is_some()
+        || run.strings("libraryLinks").next().is_some()
+        || run.pairs("linkerArgs").next().is_some()
+}
+
 /// The build script runs whose libraries a unit links: its own package's, unless it's a build
 /// script, and those of the units it links.
 fn scripts<'a>(
@@ -254,16 +258,15 @@ fn scripts<'a>(
     runs: &[&'a Dep],
     compiled: &[&'a Dep],
 ) -> io::Result<(Vec<&'a str>, Vec<Dep>)> {
-    let mut to_link = Vec::new();
-    if target.kind != Kind::BuildScript {
-        to_link.extend(runs.iter().map(|run| run.out.as_str()));
-    }
-    for dep in compiled {
-        if dep.info["forHost"] != true && dep.strings("linkable").next().is_some() {
-            to_link.extend(dep.strings("toLink"));
-        }
-    }
-    let to_link = unique(to_link);
+    let own = runs
+        .iter()
+        .filter(|run| target.kind != Kind::BuildScript && has_link_directives(run))
+        .map(|run| run.out.as_str());
+    let inherited = compiled
+        .iter()
+        .filter(|dep| dep.info["forHost"] != true && dep.strings("linkable").next().is_some())
+        .flat_map(|dep| dep.strings("toLink"));
+    let to_link = unique(own.chain(inherited));
     let scripts = Dep::read(
         &to_link
             .iter()
