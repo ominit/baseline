@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{Mode, Resolver, Side};
-use crate::workspace::{Dep, DepKind, Forward, Lib, Member, Platform};
+use crate::workspace::{Bin, Dep, DepKind, Forward, Lib, Member, Platform};
 
 fn member(features: usize) -> Member {
     Member {
@@ -28,6 +28,30 @@ fn dep(enabled_by: Option<usize>) -> Dep {
         platform: Platform::Any,
         workspace: false,
     }
+}
+
+#[test]
+fn a_dev_dependency_can_enable_a_binary_only_during_tests() {
+    let bin = Bin {
+        explicit: true,
+        required: vec![0, 1],
+    };
+    let members = [
+        Member {
+            defaults: vec![0],
+            ..member(2)
+        },
+        Member {
+            dev_deps: vec![Dep {
+                features: vec![1],
+                ..dep(None)
+            }],
+            ..member(0)
+        },
+    ];
+    let resolver = Resolver::new(&members);
+    assert!(resolver.resolve(Mode::Test).bin_enabled(0, &bin));
+    assert!(!resolver.resolve(Mode::Release).bin_enabled(0, &bin));
 }
 
 fn dependent(kind: DepKind) -> Member {

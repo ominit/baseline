@@ -41,7 +41,6 @@ fn outputs(
         if member.lib == Lib::ProcMacro {
             continue;
         }
-        let features = release.features((Side::Target, index));
         let report = format!(
             "{} {}",
             release.report(workspace, (Side::Target, index)),
@@ -49,11 +48,7 @@ fn outputs(
         );
         for (bin, spec) in member.bins.iter().enumerate() {
             let file = path(index, &Output::Bin(bin_name(index, bin)));
-            if spec
-                .required
-                .iter()
-                .all(|feature| features.contains(&format!("f{feature}")))
-            {
+            if release.bin_enabled(index, spec) {
                 let _ = writeln!(out, "check {file} '{report}'");
             } else {
                 let _ = writeln!(out, "absent {file}");

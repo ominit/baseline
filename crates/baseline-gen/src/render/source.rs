@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use super::ident;
+use super::{bin_name, ident};
 use crate::resolve::{Resolved, Side};
 use crate::workspace::{DepKind, Lib, Member, Workspace};
 
@@ -243,6 +243,19 @@ pub fn integration_test(workspace: &Workspace, resolved: &Resolved, index: usize
             resolved.report(workspace, (Side::Target, index)),
         )],
     );
+    for (bin, spec) in workspace.members[index].bins.iter().enumerate() {
+        let name = bin_name(index, bin);
+        let _ = writeln!(
+            out,
+            r#"    let exe = env!("CARGO_BIN_EXE_{name}");
+    assert_eq!(std::env::var("CARGO_BIN_EXE_{name}").as_deref(), Ok(exe), "CARGO_BIN_EXE_{name}");
+    let path = std::path::Path::new(exe);
+    assert!(path.is_absolute() && path.ends_with("{name}"), "{{exe}}");"#
+        );
+        if resolved.bin_enabled(index, spec) {
+            out.push_str("    assert!(path.is_file(), \"missing binary: {exe}\");\n");
+        }
+    }
     let _ = writeln!(out, "}}");
     out
 }

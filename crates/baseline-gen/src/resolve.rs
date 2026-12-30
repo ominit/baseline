@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::workspace::{Dep, DepKind, Enable, Lib, Member, Workspace, feature_name};
+use crate::workspace::{Bin, Dep, DepKind, Enable, Lib, Member, Workspace, feature_name};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -161,6 +161,13 @@ impl<'a> Resolver<'a> {
 impl Resolved<'_> {
     pub fn features(&self, unit: Unit) -> &BTreeSet<String> {
         &self.units[&unit]
+    }
+
+    pub fn bin_enabled(&self, index: usize, bin: &Bin) -> bool {
+        let features = self.features((Side::Target, index));
+        bin.required
+            .iter()
+            .all(|feature| features.contains(&feature_name(*feature)))
     }
 
     pub fn edges(&self, unit: Unit) -> Vec<Edge> {
