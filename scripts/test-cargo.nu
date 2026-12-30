@@ -5,6 +5,14 @@ use project.nu
 use units.nu
 
 def fixture [] {
+    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/included.rs"));
+' | save -a crates/crate-0000/src/lib.rs
+    'pub fn check_source_path() {
+    assert_eq!(file!(), concat!(env!("CARGO_MANIFEST_DIR"), "/src/included.rs"));
+}
+' | save crates/crate-0000/src/included.rs
+    let bin = "crates/crate-0000/src/bin/crate-0000-b0.rs"
+    open --raw $bin | str replace "fn main() {" "fn main() {\n    crate_0000::check_source_path();" | save -f $bin
     open --raw flake.nix | str replace 'packages = crates;' 'packages = crates;
             baseline.rust.tests.crate-0001.env = { CHOICE = "runner"; EMPTY = ""; FORCED = "runner"; RUST_BACKTRACE = "full"; };' | str replace 'cargo test --workspace' 'CHOICE=runner EMPTY= FORCED=runner RUST_BACKTRACE=full cargo test --workspace' | save -f flake.nix
     open --raw Cargo.toml | str replace '[workspace.package]' '[workspace.package]
@@ -213,7 +221,7 @@ def main [--dynamic] {
             if not $dynamic { home $tmp }
             invalid-settings
             included-config (if $dynamic { ".cargo/config" } else { ".cargo/config.toml" })
-            let checks = [cargo-test test-crate-0001 clippy doc] | each { $".#checks.x86_64-linux.($in)" }
+            let checks = [cargo-test release-outputs test-crate-0001 clippy doc] | each { $".#checks.x86_64-linux.($in)" }
             nix build --no-link ...$checks
             let plan = {|| units rebuilds $"path:($dir)" ($tmp | path join graph) --bundles }
             let graph = do $plan

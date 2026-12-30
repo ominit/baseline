@@ -87,6 +87,22 @@ fn order_matters_within_a_sequence() {
 }
 
 #[test]
+fn only_the_builders_workspace_remaps_are_ignored() {
+    let cargo = command("rustc src/lib.rs -Copt-level=3");
+    let flags = "--remap-path-prefix=/workspace=/workspace \
+                 --remap-path-prefix=/workspace/crates=/workspace/crates";
+    let baseline = command(&format!("rustc src/lib.rs {flags} -Copt-level=3"));
+    assert_eq!(compare(&cargo, &baseline).differences, 0);
+    for user in [
+        "--remap-path-prefix=/workspace/crates=/other -Copt-level=3",
+        "-Copt-level=3 --remap-path-prefix=/workspace/src=/workspace/src",
+    ] {
+        let baseline = command(&format!("rustc src/lib.rs {flags} {user}"));
+        assert_eq!(compare(&cargo, &baseline).differences, 1);
+    }
+}
+
+#[test]
 fn repeats_do_not_disappear() {
     for (program, arg) in [
         ("rustc src/main.rs", "-la"),

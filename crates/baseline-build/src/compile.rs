@@ -410,6 +410,29 @@ fn input(unit: &Unit, target: &Target) -> io::Result<(PathBuf, PathBuf)> {
     })
 }
 
+fn remap_working_directory(rustc: &mut Process) -> io::Result<()> {
+    // rustc records the working directory even for relative inputs. Its last matching
+    // rule wins, so protect absolute source paths (including file!()) from that remap.
+    let mut children = Vec::new();
+    for entry in fs::read_dir(&rustc.cwd)? {
+        let path = entry?.path();
+        let Some(path) = path.to_str() else {
+            return Ok(());
+        };
+        if path.contains('=') || path.chars().any(char::is_control) || children.len() == 128 {
+            return Ok(());
+        }
+        children.push(format!("--remap-path-prefix={path}={path}"));
+    }
+    children.sort_unstable();
+    rustc.arg(format!(
+        "--remap-path-prefix={}=/workspace",
+        rustc.cwd.display()
+    ));
+    rustc.args(children);
+    Ok(())
+}
+
 /// Compiles a unit with rustc, passing what cargo passes.
 pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Result<()> {
     let target = unit.target()?;
@@ -466,10 +489,7 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
         None => vec!["embed-bitcode=no".to_owned()],
     };
     if unit.metadata.is_some() {
-        rustc.arg(format!(
-            "--remap-path-prefix={}=/workspace",
-            rustc.cwd.display()
-        ));
+        remap_working_directory(&mut rustc)?;
     }
     rustc.args(codegen_args(profile, &lto)?);
     rustc.args(unit.manifest.lint_flags.iter().cloned());

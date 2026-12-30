@@ -140,8 +140,19 @@ impl Arg {
 
 fn parse_args(args: &[String]) -> Vec<Arg> {
     let mut parsed = Vec::new();
-    let mut args = args.iter();
+    let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
+        if arg == "--remap-path-prefix=/workspace=/workspace" {
+            while args
+                .next_if(|arg| {
+                    arg.strip_prefix("--remap-path-prefix=/workspace/")
+                        .and_then(|paths| paths.split_once("=/workspace/"))
+                        .is_some_and(|(from, to)| from == to && !from.contains('/'))
+                })
+                .is_some()
+            {}
+            continue;
+        }
         let canonical = |name: &str| {
             match name {
                 "--codegen" => "-C",
@@ -459,11 +470,6 @@ fn normalize_arg(arg: &Arg, paths: &Paths) -> Option<String> {
         Arg::Flag(name) => Some(name.clone()),
         Arg::Input(value) => Some(paths.normalize(value)),
         Arg::Option(name, _) if IGNORED_OPTIONS.contains(&name.as_str()) => None,
-        Arg::Option(name, value)
-            if name == "--remap-path-prefix" && value == "/workspace=/workspace" =>
-        {
-            None
-        }
         Arg::Option(name, value)
             if name == "-C"
                 && IGNORED_CODEGEN
