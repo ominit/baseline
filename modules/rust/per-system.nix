@@ -4,7 +4,6 @@
   root,
 }: {
   config,
-  extendModules,
   lib,
   pkgs,
   system,
@@ -340,7 +339,7 @@ in {
         then config.treefmt.build.check config.treefmt.projectRoot
         else
           import ./lib/lock-check.nix {
-            inherit lib pkgs root lockSources extendModules;
+            inherit lib pkgs root lockSources;
             inherit (config) treefmt;
             source = cargoSources.plan;
           };

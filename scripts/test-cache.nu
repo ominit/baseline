@@ -43,6 +43,8 @@ def lock-check [tmp: path] {
 
     let check = '.#checks.x86_64-linux.treefmt'
     let build = {|| nix build --no-link --print-out-paths $check $"($check).lockCheck" | lines }
+    mkdir inner
+    cp Cargo.lock inner/Cargo.lock
     let before = do $build
     assert ((open --raw $before.0) == '') 'treefmt invoked the planner'
     assert ((open --raw $before.1) == "run\n") 'expected one lock validation'
@@ -50,6 +52,11 @@ def lock-check [tmp: path] {
     let edited = do $build
     assert ($before.0 != $edited.0) 'Rust edit skipped treefmt'
     assert ($before.1 == $edited.1) 'Rust edit invalidated lock validation'
+
+    "fn unformatted(  ){}\n" | save unformatted.rs
+    let format = nix build --no-link -L $check | complete
+    assert ($format.exit_code != 0 and $format.stderr =~ 'unformatted.rs') $format.stderr
+    rm unformatted.rs
 
     let stale = {||
         let result = nix build --no-link -L $check | complete

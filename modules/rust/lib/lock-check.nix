@@ -3,7 +3,6 @@
   pkgs,
   root,
   lockSources,
-  extendModules,
   treefmt,
   source,
 }: let
@@ -24,18 +23,12 @@
       fi
       touch "$out"
     '';
-  ci = extendModules {
-    modules = [
-      {
-        treefmt.settings.formatter.baseline-lock = {
-          includes = lib.mkForce ["*/Cargo.lock"];
-          options = lib.mkForce options;
-        };
-      }
-    ];
-  };
+  others = builtins.attrNames (removeAttrs treefmt.settings.formatter ["baseline-lock"]);
 in
-  (ci.config.treefmt.build.check treefmt.projectRoot).overrideAttrs {
-    inherit lockCheck;
-    BASELINE_LOCK_SOURCES = lockSources;
-  }
+  if others == []
+  then lockCheck
+  else
+    (treefmt.build.check treefmt.projectRoot).overrideAttrs {
+      inherit lockCheck;
+      TREEFMT_FORMATTERS = lib.concatStringsSep "," others;
+    }
