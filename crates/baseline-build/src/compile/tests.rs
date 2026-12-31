@@ -3,15 +3,15 @@ use std::path::Path;
 use serde_json::json;
 
 use super::{
-    allows_unused_pub, applies_to, assertion_args, codegen_args, doctest_paths, files,
-    has_link_directives, library_paths, proc_macro_env, record_runtime_dirs, search_paths,
+    allows_unused_pub, applies_to, assertion_args, codegen_args, configure_outputs, doctest_paths,
+    files, has_link_directives, library_paths, proc_macro_env, record_runtime_dirs, search_paths,
     strip_args,
 };
 use crate::host::DYLIB_PATH;
 use crate::info::Dep;
 use crate::output::LinkArgTarget;
 use crate::process::Process;
-use crate::unit::{Kind, Target};
+use crate::unit::{Kind, Mode, Target};
 
 fn release() -> serde_json::Value {
     json!({"debug_assertions": false, "debuginfo": 0, "lto": "false", "opt_level": "3",
@@ -110,6 +110,42 @@ fn only_library_tests_allow_unused_public_items() {
     assert!(!allows_unused_pub(&lib, false));
     for kind in [Kind::Bin, Kind::Test, Kind::Bench, Kind::Example] {
         assert!(!allows_unused_pub(&target(kind, "tool", &["bin"]), true));
+    }
+}
+
+#[test]
+fn only_libraries_without_embedded_metadata_emit_a_sidecar() {
+    let outputs = |target: &Target, mode, embed| {
+        let mut rustc = Process::new("rustc", ".".into());
+        let separate = configure_outputs(&mut rustc, target, mode, embed);
+        (separate, rustc.args)
+    };
+    let link = (false, vec!["--emit=dep-info,link".to_owned()]);
+    let separate = (
+        true,
+        vec![
+            "--emit=dep-info,metadata,link".to_owned(),
+            "-Z".to_owned(),
+            "embed-metadata=no".to_owned(),
+        ],
+    );
+    for lib in [
+        target(Kind::Lib, "lib", &["lib"]),
+        target(Kind::Lib, "lib", &["rlib"]),
+        target(Kind::Lib, "lib", &["dylib"]),
+        target(Kind::Lib, "lib", &["cdylib", "rlib"]),
+        target(Kind::Example, "example", &["rlib", "staticlib"]),
+    ] {
+        assert_eq!(outputs(&lib, Mode::Build, true), link);
+        assert_eq!(outputs(&lib, Mode::Build, false), separate);
+        assert_eq!(outputs(&lib, Mode::Test, false), link);
+    }
+    for other in [
+        target(Kind::Lib, "macros", &["proc-macro"]),
+        target(Kind::Lib, "ffi", &["cdylib", "staticlib"]),
+        target(Kind::Bin, "tool", &["bin"]),
+    ] {
+        assert_eq!(outputs(&other, Mode::Build, false), link);
     }
 }
 

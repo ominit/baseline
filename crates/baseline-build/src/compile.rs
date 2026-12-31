@@ -119,6 +119,27 @@ fn allows_unused_pub(target: &Target, test: bool) -> bool {
     test && target.kind == Kind::Lib
 }
 
+fn configure_outputs(
+    rustc: &mut Process,
+    target: &Target,
+    mode: Mode,
+    embed_metadata: bool,
+) -> bool {
+    let separate_metadata = !embed_metadata
+        && mode == Mode::Build
+        && matches!(target.kind, Kind::Lib | Kind::Example)
+        && target
+            .crate_types
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "dylib"));
+    if separate_metadata {
+        rustc.args(["--emit=dep-info,metadata,link", "-Z", "embed-metadata=no"]);
+    } else {
+        rustc.arg("--emit=dep-info,link");
+    }
+    separate_metadata
+}
+
 /// The files rustc writes for a unit, by crate type.
 fn files(target: &Target, test: bool, out: &Path, hash: &str) -> Vec<(String, PathBuf)> {
     let name = target.crate_name();
@@ -463,26 +484,8 @@ pub fn compile(unit: &Unit, config: &Config, host: &Host, out: &Path) -> io::Res
             rustc.args(["--crate-type", kind]);
         }
     }
-    let upstream_objects = test
-        || target
-            .crate_types
-            .iter()
-            .any(|kind| !matches!(kind.as_str(), "lib" | "rlib"));
     let embed_metadata = config.embed_metadata().unwrap_or(!host.nightly);
-    let separate_metadata = !embed_metadata
-        && unit.mode == Mode::Build
-        && matches!(target.kind, Kind::Lib | Kind::Example)
-        && target
-            .crate_types
-            .iter()
-            .any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "dylib"));
-    if separate_metadata {
-        rustc.args(["--emit=dep-info,metadata,link", "-Z", "embed-metadata=no"]);
-    } else if upstream_objects || !embed_metadata {
-        rustc.arg("--emit=dep-info,link");
-    } else {
-        rustc.arg("--emit=dep-info,metadata,link");
-    }
+    let separate_metadata = configure_outputs(&mut rustc, &target, unit.mode, embed_metadata);
     let dylib = !test && target.crate_types.iter().any(|kind| kind == "dylib");
     if (target.for_host() && target.kind != Kind::BuildScript) || (dylib && !unit.primary) {
         rustc.args(["-C", "prefer-dynamic"]);
