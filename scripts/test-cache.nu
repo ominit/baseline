@@ -54,6 +54,11 @@ def update-dep [name: string, ...args: string] {
     project write-lock
 }
 
+def vendor [snapshot: record] {
+    nix-store --query --references $snapshot.paths.checks.clippy
+    | lines | where { str ends-with "-cargo-vendor-dir.drv" } | first
+}
+
 def registry [] {
     let manifest = 'crates/crate-0009/Cargo.toml'
     open --raw Cargo.toml | str replace '[workspace.dependencies]' "[workspace.dependencies]\nitoa = \">=1.0.18, <=1.0.19\"\nmemchr = \"=2.8.4\"" | save -f Cargo.toml
@@ -67,6 +72,7 @@ def registry [] {
     open --raw $manifest | str replace '[dependencies]' "[dependencies]\nitoa.workspace = true" | save -f $manifest
     update-dep crate-0009
     let added = cache snapshot
+    assert ((vendor $base) != (vendor $added)) 'adding a registry package reused stale vendor sources'
     cache check 'add dependency' $base $added crate-0009 --checks $dependencies
     update-dep itoa "--precise" "1.0.18"
     let pinned = cache snapshot
@@ -391,7 +397,9 @@ def test [baseline: path, tmp: path, --dynamic] {
     let src = open --raw $manifest
     $src | str replace 'version.workspace = true' 'version = "0.2.0"' | save -f $manifest
     project relock
-    cache check 'dependency version' $original (cache snapshot) crate-0003 --checks $dependencies
+    let changed = cache snapshot
+    assert ((vendor $original) == (vendor $changed)) 'a local version change invalidated vendor sources'
+    cache check 'dependency version' $original $changed crate-0003 --checks $dependencies
     $src | save -f $manifest
     project relock
 

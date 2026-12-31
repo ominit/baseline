@@ -2,7 +2,6 @@
   lib,
   pkgs,
   cargoLock,
-  lockFile,
   gitCrates,
   registrySource,
   planner,
@@ -52,7 +51,6 @@
 in
   pkgs.runCommand "cargo-vendor-dir" {} ''
     mkdir -p "$out/.cargo"
-    ln -s ${lockFile} "$out/Cargo.lock"
     cat > "$out/.cargo/config.toml" <<EOF
     [source.crates-io]
     replace-with = "vendored-sources"

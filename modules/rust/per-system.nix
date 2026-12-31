@@ -49,7 +49,6 @@
   cargoDeps = import ./lib/cargo-vendor.nix {
     inherit lib pkgs cargoLock registrySource planner;
     gitCrates = git.crates;
-    lockFile = root + "/Cargo.lock";
   };
 
   lockSources = pkgs.runCommand "baseline-lock-sources" {} ''

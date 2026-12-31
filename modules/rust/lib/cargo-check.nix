@@ -21,9 +21,6 @@
         strictDeps = true;
         nativeBuildInputs = [rustToolchain] ++ native.nativeBuildInputs or [] ++ nativeBuildInputs;
         buildInputs = native.buildInputs or [];
-        postPatch = ''
-          diff -u ${cargoDeps}/Cargo.lock Cargo.lock
-        '';
         env = native.env or {} // env;
         buildPhase = ''
           export HOME="$TMPDIR/home"
