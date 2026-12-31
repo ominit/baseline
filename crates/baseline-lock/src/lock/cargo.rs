@@ -45,18 +45,16 @@ pub fn read(text: &str) -> io::Result<Vec<Locked>> {
 pub struct GitCheckout<'a> {
     pub url: &'a str,
     pub commit: &'a str,
-    pub requested_rev: Option<&'a str>,
+    pub query: Option<(&'a str, &'a str)>,
 }
 
 pub fn git_checkout(source: &str) -> Option<GitCheckout<'_>> {
-    let (source, commit) = source.strip_prefix("git+")?.split_once('#')?;
-    let (url, query) = source.split_once('?').unwrap_or((source, ""));
-    let requested_rev = query.split('&').find_map(|pair| pair.strip_prefix("rev="));
-    (!commit.is_empty()).then_some(GitCheckout {
-        url,
-        commit,
-        requested_rev,
-    })
+    let (source, commit) = source.strip_prefix("git+")?.rsplit_once('#')?;
+    let (url, query) = match source.split_once('?') {
+        Some((url, query)) => (url, Some(query.split_once('=')?)),
+        None => (source, None),
+    };
+    (!commit.is_empty()).then_some(GitCheckout { url, commit, query })
 }
 
 #[cfg(test)]

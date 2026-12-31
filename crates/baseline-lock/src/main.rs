@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use baseline_lock::lock;
@@ -11,7 +11,7 @@ use clap::Parser;
 struct Args {
     /// Files of workspaces, each of which updates the baseline.lock of the nearest Cargo.lock that
     /// it's next to or under.
-    #[arg(required_unless_present_any = ["plan", "find_packages"])]
+    #[arg(required_unless_present_any = ["plan", "vendor_git"])]
     files: Vec<PathBuf>,
 
     /// A directory of crate sources from Nix, to run without the network.
@@ -21,7 +21,7 @@ struct Args {
     #[arg(long, requires = "sources", conflicts_with = "files")]
     plan: bool,
 
-    #[arg(long, requires = "inputs", conflicts_with_all = ["plan", "find_packages"])]
+    #[arg(long, requires = "inputs", conflicts_with_all = ["plan", "vendor_git"])]
     workspace: Option<PathBuf>,
 
     #[arg(long, requires = "workspace")]
@@ -37,20 +37,15 @@ struct Args {
     #[arg(long, requires_all = ["plan", "feature_set"], conflicts_with = "perf")]
     features_only: bool,
 
-    /// Prints the package directories in a git checkout, in request order, separated by NULs.
-    #[arg(long, num_args = 2.., value_names = ["CHECKOUT", "NAME"], conflicts_with_all = ["files", "plan"])]
-    find_packages: Option<Vec<String>>,
+    #[arg(long, num_args = 4.., value_names = ["OUT", "LOCK_VERSION", "SOURCE", "NAME@VERSION"], conflicts_with_all = ["files", "plan"])]
+    vendor_git: Option<Vec<String>>,
 }
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
-    if let Some([root, names @ ..]) = args.find_packages.as_deref() {
-        let checkout = lock::dirs::Checkout::read(Path::new(root))?;
-        let mut stdout = io::stdout().lock();
-        for name in names {
-            write!(stdout, "{}\0", checkout.find(name)?)?;
-        }
-        return Ok(());
+    if let Some([out, version, source, crates @ ..]) = args.vendor_git.as_deref() {
+        let version = version.parse().map_err(io::Error::other)?;
+        return lock::vendor_git(Path::new(out), version, source, crates);
     }
     let sources = args
         .sources

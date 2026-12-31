@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,11 +14,13 @@ use super::invalid;
 pub struct Checkout {
     root: PathBuf,
     packages: HashMap<String, PathBuf>,
+    workspaces: HashSet<PathBuf>,
 }
 
 impl Checkout {
     pub fn read(root: &Path) -> io::Result<Self> {
         let mut packages = HashMap::new();
+        let mut workspaces = HashSet::new();
         let mut pending = vec![root.to_path_buf()];
         while let Some(dir) = pending.pop() {
             for entry in fs::read_dir(&dir)? {
@@ -28,12 +30,15 @@ impl Checkout {
                         pending.push(entry.path());
                     }
                 } else if entry.file_name() == "Cargo.toml" {
-                    let manifest = fs::read_to_string(entry.path())?
-                        .parse::<toml::Table>()
-                        .ok();
+                    let Ok(manifest) = fs::read_to_string(entry.path())?.parse::<toml::Table>()
+                    else {
+                        continue;
+                    };
+                    if manifest.contains_key("workspace") {
+                        workspaces.insert(dir.clone());
+                    }
                     if let Some(name) = manifest
-                        .as_ref()
-                        .and_then(|manifest| manifest.get("package"))
+                        .get("package")
                         .and_then(|package| package.get("name"))
                         .and_then(toml::Value::as_str)
                     {
@@ -51,7 +56,22 @@ impl Checkout {
         Ok(Self {
             root: root.to_path_buf(),
             packages,
+            workspaces,
         })
+    }
+
+    pub fn workspace(&self, dir: &Path, package: &toml::Table) -> io::Result<Option<PathBuf>> {
+        if let Some(path) = package.get("workspace").and_then(toml::Value::as_str) {
+            let path = dir.join(path).canonicalize()?;
+            if !self.workspaces.contains(&path) {
+                return Err(invalid(format!("no workspace at {}", path.display())));
+            }
+            return Ok(Some(path));
+        }
+        Ok(dir
+            .ancestors()
+            .find(|dir| self.workspaces.contains(*dir))
+            .map(Path::to_owned))
     }
 
     /// The directory of the package `name` relative to the root of the checkout.

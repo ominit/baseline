@@ -6,7 +6,6 @@
   registrySource,
   planner,
 }: let
-  toml = builtins.toJSON;
   registryCrates = builtins.filter (package: package ? source && !lib.hasPrefix "git+" package.source) cargoLock.package;
 
   # Cargo builds a git dependency inside a checkout of its whole repository, and some crates read
@@ -14,38 +13,13 @@
   # so relative paths resolve like they do under cargo.
   repository = source: crates: let
     inherit (builtins.head crates) checkout;
-    crateSources = pkgs.rustPlatform.importCargoLock {
-      lockFileContents =
-        "version = ${toString (cargoLock.version or 2)}\n"
-        + lib.concatMapStrings (crate: ''
-          [[package]]
-          name = ${toml crate.name}
-          version = ${toml crate.version}
-          source = ${toml source}
-        '')
-        crates;
-      outputHashes = lib.listToAttrs (map (crate: lib.nameValuePair "${crate.name}-${crate.version}" crate.hash) crates);
-    };
-    entry = crate: lib.escapeShellArg "${crate.name}-${crate.version}";
-    place = index: crate: ''
-      dir=''${dirs[${toString index}]}
-      cp --remove-destination ${crateSources}/${entry crate}/{Cargo.toml,.cargo-checksum.json} "$out/checkout/$dir"
-      ln -s "$out/checkout/$dir" "$out/crates/"${entry crate}
-    '';
+    args = [(toString (cargoLock.version or 2)) source] ++ map (crate: "${crate.name}@${crate.version}") crates;
   in
-    pkgs.runCommand "cargo-git-checkout" {} ''
+    pkgs.runCommand "cargo-git-checkout" {nativeBuildInputs = [pkgs.cargo];} ''
       mkdir -p "$out/crates"
       cp -r ${checkout} "$out/checkout"
       chmod -R u+w "$out/checkout"
-      ${lib.getExe planner} --find-packages ${checkout} ${lib.escapeShellArgs (map (crate: crate.name) crates)} > dirs
-      mapfile -d "" -t dirs < dirs
-      ${lib.concatStrings (lib.imap0 place crates)}
-      substitute ${crateSources}/${entry (builtins.head crates)}/.cargo-config "$out/config.toml" \
-        --replace-fail vendored-sources "$out"
-      cat >> "$out/config.toml" <<EOF
-      [source."$out"]
-      directory = "$out/crates"
-      EOF
+      ${lib.getExe planner} --vendor-git "$out" ${lib.escapeShellArgs args}
     '';
   repositories = lib.mapAttrsToList repository (lib.groupBy (crate: crate.source) gitCrates);
 in

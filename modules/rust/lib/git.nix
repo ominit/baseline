@@ -40,7 +40,6 @@ in {
     map (package: {
       inherit (package) name version source;
       checkout = checkouts.${package.source} or (stale "no hash for ${package.source}");
-      hash = hashes.${package.source} or (stale "no hash for ${package.source}");
     })
     packages;
 }

@@ -1,7 +1,10 @@
 mod cargo;
-pub mod dirs;
+mod dirs;
 mod home;
 mod units;
+mod vendor;
+
+pub use vendor::vendor_git;
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -91,6 +94,30 @@ fn git_sources(locked: &[Locked]) -> BTreeSet<&str> {
         .filter_map(|package| package.source.as_deref())
         .filter(|source| source.starts_with("git+"))
         .collect()
+}
+
+fn locked_source_ids(metadata: &mut Value, locked: &BTreeSet<&str>) {
+    if locked.is_empty() {
+        return;
+    }
+    for package in metadata["packages"].as_array_mut().into_iter().flatten() {
+        let Some((source, commit)) = package["source"]
+            .as_str()
+            .filter(|s| s.starts_with("git+"))
+            .and_then(|s| s.rsplit_once('#'))
+        else {
+            continue;
+        };
+        let Some((id, _)) = package["id"].as_str().and_then(|s| s.rsplit_once('#')) else {
+            continue;
+        };
+        if source != id {
+            let encoded = format!("{id}#{commit}");
+            if locked.contains(encoded.as_str()) {
+                package["source"] = Value::String(encoded);
+            }
+        }
+    }
 }
 
 fn run(command: &mut Command) -> io::Result<Vec<u8>> {
@@ -226,9 +253,7 @@ fn update_git(
     for source in sources {
         let checkout = cargo::git_checkout(source)
             .ok_or_else(|| invalid(format!("no commit in git source {source}")))?;
-        let rev_differs = checkout
-            .requested_rev
-            .is_some_and(|rev| rev != checkout.commit);
+        let rev_differs = matches!(checkout.query, Some(("rev", rev)) if rev != checkout.commit);
         if rev_differs {
             data["gitPinned"] = true.into();
         }
@@ -373,6 +398,19 @@ pub enum Graphs<'a> {
 }
 
 pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io::Result<Value> {
+    let git = sources
+        .into_iter()
+        .flat_map(|s| s.checkouts.keys().map(String::as_str))
+        .collect();
+    plan_with_git(root, sources, selection, &git)
+}
+
+fn plan_with_git(
+    root: &Path,
+    sources: Option<&Sources>,
+    selection: Graphs<'_>,
+    git: &BTreeSet<&str>,
+) -> io::Result<Value> {
     let host = host(root)?;
     if host != HOST {
         return Err(invalid(format!(
@@ -402,7 +440,7 @@ pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io
         )
     };
     let mut graphs = Vec::new();
-    let (metadata, features) = match selection {
+    let (mut metadata, features) = match selection {
         Graphs::Workspace { perf, features } => {
             let metadata = thread::scope(|scope| -> io::Result<Value> {
                 let jobs = GRAPHS
@@ -423,6 +461,7 @@ pub fn plan(root: &Path, sources: Option<&Sources>, selection: Graphs<'_>) -> io
     for set in features {
         graphs.push((set.as_str(), feature_graph(cargo, &metadata, set)?));
     }
+    locked_source_ids(&mut metadata, git);
     let unit_packages = unit_packages(&metadata, &graphs)?;
     let mut dirs = Map::new();
     let mut checkouts = HashMap::new();
@@ -479,13 +518,14 @@ pub fn update(
         Err(error) => return Err(error),
     };
 
-    let mut data = plan(
+    let mut data = plan_with_git(
         workspace,
         sources,
         Graphs::Workspace {
             perf,
             features: feature_sets,
         },
+        &git_sources(&locked),
     )?;
     if let Some((_, inputs)) = snapshot {
         data["inputs"] = serde_json::from_slice(&fs::read(inputs)?)?;

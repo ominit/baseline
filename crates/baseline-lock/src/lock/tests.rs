@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Locked, package_keys, passes_to_cargo, render, update_git};
+use super::{Locked, locked_source_ids, package_keys, passes_to_cargo, render, update_git};
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -106,4 +106,26 @@ fn path_packages_are_keyed_by_name_and_others_by_name_and_version() {
             "git+https://example.com/rand?rev=1#1#rand@0.8.5",
         ]
     );
+}
+
+#[test]
+fn duplicate_git_packages_use_the_lockfiles_query_encoding() {
+    let url = "git+https://example.com/repo";
+    let encoded = format!("{url}?branch=work%2Fdev#abc");
+    let raw = format!("{url}?branch=work/dev#abc");
+    let tag = format!("{url}?tag=dev#abc");
+    let make = |source: &str, query: &str| {
+        json!({
+            "name": "dep", "version": "1.0.0", "source": source, "id": format!("{url}?{query}#dep@1.0.0")
+        })
+    };
+    for source in [&raw, &encoded] {
+        let mut metadata =
+            json!({"packages": [make(&raw, "branch=work%2Fdev"), make(&tag, "tag=dev")]});
+        locked_source_ids(&mut metadata, &[source.as_str(), &tag].into());
+        assert_eq!(
+            package_keys(metadata["packages"].as_array().unwrap()),
+            [format!("{source}#dep@1.0.0"), format!("{tag}#dep@1.0.0")]
+        );
+    }
 }
