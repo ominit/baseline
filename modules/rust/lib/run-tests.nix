@@ -20,22 +20,33 @@
     work+=''${member#"$root"}
     cd "$work"
 
-    load_env() {
-      local -a vars
-      mapfile -d "" -t vars < <(${jq} --raw-output0 --arg file "$1" '
-        env as $outer | .[$file]
+    read_envs() {
+      local mode=$1
+      shift
+      mapfile -d "" -t entries < <(${jq} --raw-output0 -s --arg mode "$mode" --args '
+        if length != 1 or (.[0] | type) != "object" then error("invalid tests.json") else .[0] end
+        | if $mode == "bundle" and keys != ($ARGS.positional | sort)
+          then error("tests.json does not match the test binaries") else . end
+        | env as $outer | $ARGS.positional[] as $file | .[$file]
         | ((.defaults // {} | with_entries(select(.key as $key | $outer | has($key) | not))) + .env)
         | if ($outer.LD_LIBRARY_PATH // "") != "" then .LD_LIBRARY_PATH += (":" + $outer.LD_LIBRARY_PATH) else . end
-        | to_entries[] | .key + "=" + .value
-      ' "$binaries/tests.json")
+        | to_entries | (length | tostring), (.[] | .key + "=" + .value)
+      ' -- "$@" < "$binaries/tests.json")
       wait "$!"
-      test_env=(${pkgs.coreutils}/bin/env -- "''${vars[@]}"
+      offset=0
+    }
+
+    next_env() {
+      local count=''${entries[offset++]}
+      test_env=(${pkgs.coreutils}/bin/env -- "''${entries[@]:offset:count}"
         CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml")
+      ((offset += count))
     }
   '';
   prepareTest = ''
     ${prepare}
-    load_env "$2"
+    read_envs single "$2"
+    next_env
     test="$binaries/tests/$2"
     if [ $# = 2 ]; then
       tests=$("''${test_env[@]}" "$test" --list --format terse)
@@ -54,11 +65,10 @@
     ${prepare}
     shopt -s nullglob
     tests=("$binaries"/tests/*)
-    ${jq} -e --args 'keys == ($ARGS.positional | sort) or error("tests.json does not match the test binaries")' \
-      -- "''${tests[@]##*/}" < "$binaries/tests.json" > /dev/null
+    read_envs bundle "''${tests[@]##*/}"
     for test in "''${tests[@]}"; do
-      ${skip}load_env "''${test##*/}"
-      "''${test_env[@]}" "$test"
+      next_env
+      ${skip}"''${test_env[@]}" "$test"
     done
   '';
 in {

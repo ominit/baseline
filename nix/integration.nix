@@ -51,6 +51,7 @@
       touch "$out"
     '';
 in {
+  runner = import ./test-runner.nix {inherit pkgs;};
   cli =
     pkgs.runCommand "test-baseline-cli" {
       nativeBuildInputs = [pkgs.nushell] ++ lib.filter (package: lib.getName package == "baseline") baseline.devShell.packages;

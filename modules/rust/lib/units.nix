@@ -288,10 +288,11 @@
     // lib.optionalAttrs (testRoots != []) {
       inherit testProfile;
       testBinaries = let
+        binaries = builtins.filter (lib.hasSuffix " test") testRoots;
         buildOnly = builtins.filter (key: !lib.hasSuffix " test" key && !lib.hasSuffix " doctest" key) testRoots;
       in
         bundle "${name}-tests-${versionOf package}" ({
-            units = unitList test (builtins.filter (lib.hasSuffix " test") testRoots);
+            units = lib.concatMapStrings (key: "${test.units.${key}}/nix-support/baseline-unit.json\n") binaries;
             doctests = unitList test (builtins.filter (lib.hasSuffix " doctest") testRoots);
             reports = test.reports package testRoots;
             passAsFile = ["units" "doctests" "reports"] ++ lib.optional (buildOnly != []) "buildOnly";
@@ -301,12 +302,15 @@
           mkdir -p "$out/tests"
           ln -s ${sources.${package}.dir} "$out/src"
           cp "$doctestsPath" "$out/doctests"
-          while read -r unit; do
-            info="$unit/nix-support/baseline-unit.json"
-            file=$(jq -r '.bin | split("/") | last' "$info")
-            install -D "$(jq -r .bin "$info")" "$out/tests/$file"
-            jq --arg file "$file" '{($file): {name, kind, env: .testEnv, defaults: .testEnvDefaults}}' "$info"
-          done < "$unitsPath" | jq -s 'add // {}' > "$out/tests.json"
+          xargs -r -d '\n' cat -- < "$unitsPath" > units.json
+          jq --raw-output0 '.bin' units.json | xargs -0r install -t "$out/tests" --
+          jq -s '
+            if length != ${toString (builtins.length binaries)} then error("wrong number of test units") end
+            | map({
+                key: (.bin | split("/") | last),
+                value: {name, kind, env: .testEnv, defaults: .testEnvDefaults}
+              }) | from_entries
+          ' units.json > "$out/tests.json"
         '';
     };
 in
