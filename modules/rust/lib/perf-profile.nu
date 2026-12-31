@@ -9,19 +9,27 @@ def object [value: string, file: string] {
 }
 
 def stacks [script: string, file: string] {
-    $script | split row "\n\n" | where { ($in | str trim) != "" } | each {|block|
-        let lines = $block | lines
-        let period = $lines | first | str trim | into int
-        let frames = $lines | skip 1 | parse -r '^\s*[a-fA-F0-9]+\s+(?<symbol>.+) \((?<dso>.+)\)$'
-        if ($frames | length) != (($lines | length) - 1) {
+    $script | split row "\n\n" | where { ($in | str trim) != "" }
+    | split column --number 2 "\n" period stack | default "" stack
+    | group-by --to-table --prune stack
+    | each {|group|
+        let count = $group.items | length
+        let period = $group.items.period | str trim | into int | math sum
+        let lines = $group.stack | lines
+        let frames = $lines | parse -r '^\s*[a-fA-F0-9]+\s+(?<symbol>.+) \((?<dso>.+)\)$'
+        if ($frames | length) != ($lines | length) {
             error make {msg: "Could not read every frame of a CPU sample."}
         }
         if ($frames | is-empty) {
-            return {count: 1 period: $period dso: "[unknown]" symbol: "[unresolved]"}
+            return {count: $count period: $period dso: "[unknown]" symbol: "[unresolved]"}
         }
         let names = $frames.symbol | each { symbol $in }
-        {count: 1 period: $period dso: (object $frames.0.dso $file) symbol: ($names | str join ' <- ')}
+        {count: $count period: $period dso: (object $frames.0.dso $file) symbol: ($names | str join ' <- ')}
     }
+}
+
+def sample-count [rows: list] {
+    $rows | reduce --fold 0 {|row n| $row.count + $n }
 }
 
 def aggregate [rows: list] {
@@ -42,9 +50,10 @@ export def parse-profile [output: string, file: string, callers: bool] {
     }
     let rows = if $callers {
         let samples = stacks $parts.1 $file
-        let count = $flat | reduce --fold 0 {|row n| $row.count + $n }
-        if ($samples | length) != $count {
-            error make {msg: $"perf recorded ($count) samples but returned ($samples | length) stacks."}
+        let count = sample-count $flat
+        let returned = sample-count $samples
+        if $returned != $count {
+            error make {msg: $"perf recorded ($count) samples but returned ($returned) stacks."}
         }
         aggregate $samples
     } else { $flat }
@@ -53,7 +62,7 @@ export def parse-profile [output: string, file: string, callers: bool] {
 
 export def summarize [reports: list<record>, --by-object] {
     let rows = $reports | each { $in.rows } | flatten
-    let total = $rows | reduce --fold 0 {|row n| $n + $row.count }
+    let total = sample-count $rows
     let grouped = if $by_object { $rows | update symbol "" } else { $rows }
     {total: $total lost: ($reports.lost | math sum) rows: (aggregate $grouped) runs: ($reports | length)}
 }

@@ -66,6 +66,15 @@ export def main [] {
     let partial = parse-profile "2 | 2006018 | app |[.] spin\n# Callers\n 1003009 \n\t a8 spin (/bin/app)\n\n 1003009 \n\n" app true
     assert (($partial.rows.symbol | sort) == ["[unresolved]" spin])
     assert (($partial.rows.period | math sum) == 2006018)
+    assert equal (parse-profile "# No samples\n# Callers\n" app true).rows []
+
+    let recursive = "\t a8 spin (/bin/app)\n\t ab spin (/bin/app)"
+    let other_ip = $recursive | str replace "a8" "a9"
+    let samples = $" 11 \n($recursive)\n\n 13 \n($other_ip)\n\n 17 \n($recursive)\n\n"
+    let repeated = parse-profile $"3 | 41 | app |[.] spin\n# Callers\n($samples)" app true
+    assert equal $repeated.rows [{dso: app symbol: "spin <- spin" count: 3 period: 41}]
+    assert error { parse-profile $"2 | 41 | app |[.] spin\n# Callers\n($samples)" app true }
+    assert error { parse-profile $"2 | 11 | app |[.] spin\n# Callers\n11\n($recursive)\n\nbad\n($recursive)" app true }
     assert error { parse-profile "1 | 1003009 | app |[.] spin\n# Callers\n 1003009 \n\t malformed\n\n" app true }
     assert error { parse-profile "2 | 1003009 | app |[.] missing\n# Callers\n" app true }
 }
