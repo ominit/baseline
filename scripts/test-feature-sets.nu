@@ -115,7 +115,12 @@ export def test [tmp: path, compare: path, --dynamic, --check-logs] {
     if not $dynamic {
         let stale = nix eval --raw $"($check).drvPath" | complete
         assert ($stale.exit_code != 0 and ($stale.stderr | str contains 'extra test feature sets')) $stale.stderr
-        project write-lock
+        mkdir inner/src
+        {workspace: {}, package: {name: "inner", version: "0.1.0", edition: "2024"}} | save inner/Cargo.toml
+        "fn main() {}\n" | save inner/src/main.rs
+        cargo generate-lockfile --offline --manifest-path inner/Cargo.toml
+        nix fmt -- --formatters baseline-lock --quiet --no-cache Cargo.lock inner/src/main.rs
+        assert (not ("inner/baseline.lock" | path exists))
     }
     let updated = paths
     assert equal ($original | reject test) ($updated | reject test)

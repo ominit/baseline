@@ -72,30 +72,22 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
-    let roots: BTreeSet<&Path> = args
-        .files
-        .iter()
-        .filter_map(|file| {
-            file.ancestors()
-                .skip(1)
-                .map(|dir| {
-                    if dir.as_os_str().is_empty() {
-                        Path::new(".")
-                    } else {
-                        dir
-                    }
-                })
-                .find(|dir| dir.join("Cargo.lock").is_file())
-        })
-        .collect();
     let cwd = std::env::current_dir()?;
+    let snapshot = args.workspace.as_deref().zip(args.inputs.as_deref());
+    let roots = if snapshot.is_some() {
+        BTreeSet::from([cwd.as_path()])
+    } else {
+        args.files
+            .iter()
+            .filter_map(|file| {
+                file.ancestors()
+                    .skip(1)
+                    .find(|dir| dir.join("Cargo.lock").is_file())
+            })
+            .collect()
+    };
     for root in roots {
-        let root = root.canonicalize()?;
-        let snapshot = args
-            .workspace
-            .as_deref()
-            .zip(args.inputs.as_deref())
-            .filter(|_| root == cwd);
+        let root = cwd.join(root).canonicalize()?;
         match lock::update(
             &root,
             sources.as_ref(),
