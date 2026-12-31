@@ -10,7 +10,7 @@
       ../flake.nix
       ../flake.lock
       ../nix
-      ../modules
+      (lib.fileset.difference ../modules (lib.fileset.fileFilter (file: file.hasExt "nu") ../modules/rust/lib))
       ../Cargo.toml
       ../Cargo.lock
       ../rust-toolchain.toml
