@@ -225,9 +225,7 @@
         logs = lib.concatLines (map (unit: toString (unit.compileLog or "${unit}/nix-support/baseline-log")) (builtins.attrValues units));
         passAsFile = ["logs"];
       } ''
-        while read -r log; do
-          cat "$log"
-        done < "$logsPath" > "$out"
+        xargs -r -d '\n' cat -- < "$logsPath" > "$out"
       ''
       // {byKey = units;};
   };
