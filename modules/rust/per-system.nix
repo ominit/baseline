@@ -4,6 +4,7 @@
   root,
 }: {
   config,
+  extendModules,
   lib,
   pkgs,
   system,
@@ -333,9 +334,15 @@ in {
   checks =
     lib.mapAttrs' (name: binaries: lib.nameValuePair "test-${name}" (mkTestCheck name binaries)) testBinaries
     // {
-      treefmt = (config.treefmt.build.check config.treefmt.projectRoot).overrideAttrs (lib.optionalAttrs (!dynamic) {
-        BASELINE_LOCK_SOURCES = lockSources;
-      });
+      treefmt =
+        if dynamic
+        then config.treefmt.build.check config.treefmt.projectRoot
+        else
+          import ./lib/lock-check.nix {
+            inherit lib pkgs root lockSources extendModules;
+            inherit (config) treefmt;
+            source = cargoSources.plan;
+          };
 
       clippy = mkCargoCheck {
         name = "clippy";

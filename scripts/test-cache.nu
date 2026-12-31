@@ -25,6 +25,44 @@ def formatter [] {
     print 'cached formatter passed'
 }
 
+def lock-check [tmp: path] {
+    let dir = $tmp | path join lock-check
+    ^cp -r $env.PWD $dir
+    cd $dir
+    nix fmt -- --quiet
+    open --raw flake.nix | str replace 'packages = crates;' r#'packages = crates;
+            treefmt.settings.formatter.baseline-lock = {lib, ...}: {
+              options.command = lib.mkOption {
+                apply = command:
+                  pkgs.writeShellScript "count-lock" ''
+                    echo run >> "$out"
+                    exec ${command} "$@"
+                  '';
+              };
+            };'# | save -f flake.nix
+
+    let check = '.#checks.x86_64-linux.treefmt'
+    let build = {|| nix build --no-link --print-out-paths $check $"($check).lockCheck" | lines }
+    let before = do $build
+    assert ((open --raw $before.0) == '') 'treefmt invoked the planner'
+    assert ((open --raw $before.1) == "run\n") 'expected one lock validation'
+    "\npub const PROBE: usize = 1;\n" | save -a crates/crate-0009/src/lib.rs
+    let edited = do $build
+    assert ($before.0 != $edited.0) 'Rust edit skipped treefmt'
+    assert ($before.1 == $edited.1) 'Rust edit invalidated lock validation'
+
+    let stale = {||
+        let result = nix build --no-link -L $check | complete
+        assert ($result.exit_code != 0 and $result.stderr =~ 'baseline.lock is out of date') $result.stderr
+    }
+    let target = 'crates/crate-0009/src/bin/added.rs'
+    "fn main() {}\n" | save $target
+    do $stale
+    rm $target
+    open --raw baseline.lock | str replace '"dirs": {' '"dirs": {"extra": "extra",' | save -f baseline.lock
+    do $stale
+}
+
 def tools [baseline: path, tmp: path, original: record] {
     let flake = open --raw flake.lock
     let copy = $tmp | path join baseline
@@ -344,7 +382,7 @@ def plan [] {
     }
     let file = $"($dir)/tests/added.rs"
     '#[test] fn added() {}' | save $file
-    nix fmt -- --formatters baseline-lock --quiet
+    nix fmt -- --formatters baseline-lock --quiet $file
     assert ('crate-0009 test:added test' in (cache snapshot).paths.test) 'nix fmt missed the new test'
     rm $file
     cache stale $"removed ($file)"
@@ -355,6 +393,7 @@ def plan [] {
 def test [baseline: path, tmp: path, --dynamic] {
     formatter
     plan
+    lock-check $tmp
     let original = cache snapshot
     let users = $original.graph.release.units | transpose key entry
     assert ($users | all { ($in.key starts-with 'crate-0009 ') or 'crate-0009 lib' not-in ($in.entry.deps? | default []) }) 'expected a leaf crate'
