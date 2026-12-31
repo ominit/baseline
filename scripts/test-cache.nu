@@ -31,7 +31,10 @@ def lock-check [tmp: path] {
     cd $dir
     nix fmt -- --quiet
     open --raw flake.nix | str replace 'packages = crates;' r#'packages = crates;
+            treefmt.settings.on-unmatched = "fatal";
+            treefmt.settings.excludes = [".gitignore"];
             treefmt.settings.formatter.baseline-lock = {lib, ...}: {
+              config.includes = ["inner/Cargo.lock"];
               options.command = lib.mkOption {
                 apply = command:
                   pkgs.writeShellScript "count-lock" ''

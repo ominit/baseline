@@ -4,6 +4,7 @@
   root,
   lockSources,
   treefmt,
+  extendModules,
   source,
 }: let
   inherit (treefmt.settings.formatter.baseline-lock) command options;
@@ -23,12 +24,15 @@
       fi
       touch "$out"
     '';
-  others = builtins.attrNames (removeAttrs treefmt.settings.formatter ["baseline-lock"]);
+  ci = extendModules {
+    modules = [
+      {
+        treefmt.settings.formatter.baseline-lock = lib.mkForce {
+          inherit (treefmt.settings.formatter.baseline-lock) includes excludes;
+          command = "${pkgs.coreutils}/bin/true";
+        };
+      }
+    ];
+  };
 in
-  if others == []
-  then lockCheck
-  else
-    (treefmt.build.check treefmt.projectRoot).overrideAttrs {
-      inherit lockCheck;
-      TREEFMT_FORMATTERS = lib.concatStringsSep "," others;
-    }
+  (ci.config.treefmt.build.check treefmt.projectRoot).overrideAttrs {inherit lockCheck;}
