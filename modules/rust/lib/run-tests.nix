@@ -23,7 +23,7 @@
     read_envs() {
       local mode=$1
       shift
-      mapfile -d "" -t entries < <(${jq} --raw-output0 -s --arg mode "$mode" --args '
+      mapfile -d "" -t __baseline_entries < <(${jq} --raw-output0 -s --arg mode "$mode" --args '
         if length != 1 or (.[0] | type) != "object" then error("invalid tests.json") else .[0] end
         | if $mode == "bundle" and keys != ($ARGS.positional | sort)
           then error("tests.json does not match the test binaries") else . end
@@ -33,14 +33,14 @@
         | to_entries | (length | tostring), (.[] | .key + "=" + .value)
       ' -- "$@" < "$binaries/tests.json")
       wait "$!"
-      offset=0
+      __baseline_offset=0
     }
 
     next_env() {
-      local count=''${entries[offset++]}
-      test_env=(${pkgs.coreutils}/bin/env -- "''${entries[@]:offset:count}"
+      local count=''${__baseline_entries[__baseline_offset++]}
+      test_env=(${pkgs.coreutils}/bin/env -- "''${__baseline_entries[@]:__baseline_offset:count}"
         CARGO_MANIFEST_DIR="$work" CARGO_MANIFEST_PATH="$work/Cargo.toml")
-      ((offset += count))
+      ((__baseline_offset += count))
     }
   '';
   prepareTest = ''

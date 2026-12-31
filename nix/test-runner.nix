@@ -7,6 +7,8 @@
     test "$CARGO_MANIFEST_DIR" = "$PWD"
     test "$CARGO_MANIFEST_PATH" = "$PWD/Cargo.toml"
     test -f "$CARGO_MANIFEST_PATH"
+    test "$entries" = original
+    test "$offset" = start
     test "$EMPTY" = ""
     test "$FORCED" = forced
     test "$LD_LIBRARY_PATH" = inner:outer
@@ -37,7 +39,7 @@ in
   pkgs.runCommand "test-runner" {} ''
     mkdir tests
     ln -s ${src}/member src
-    export EMPTY= FORCED=outer LD_LIBRARY_PATH=outer
+    export EMPTY= FORCED=outer LD_LIBRARY_PATH=outer entries=original offset=start
     runner=${runTests {}}
     echo '{}' > tests.json
     "$runner" "$PWD"
