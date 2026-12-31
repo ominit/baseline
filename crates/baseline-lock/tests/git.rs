@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
@@ -78,6 +79,35 @@ fn git_crates_keep_their_workspace_and_relative_files() {
             r#"{"files":{},"package":null}"#
         );
     }
+}
+
+#[test]
+fn inherited_files_follow_a_symlinked_workspace_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("checkout");
+    let member = checkout.join("member");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    symlink("member", checkout.join("alias")).unwrap();
+    fs::write(
+        checkout.join("Cargo.toml"),
+        "[workspace]\nmembers = ['alias']\n[workspace.package]\nreadme = 'README.md'\nlicense-file = 'LICENSE'\n",
+    )
+    .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = 'member'\nversion = '1.0.0'\nreadme.workspace = true\nlicense-file.workspace = true\n",
+    )
+    .unwrap();
+    vendor(
+        temp.path(),
+        "4",
+        "git+https://example.com/repo#abc",
+        &["member@1.0.0"],
+    );
+    let package = &manifest(&member)["package"];
+    assert_eq!(package["readme"].as_str(), Some("../README.md"));
+    assert_eq!(package["license-file"].as_str(), Some("../LICENSE"));
 }
 
 #[test]

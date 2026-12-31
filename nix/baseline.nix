@@ -16,6 +16,7 @@
   }: {
     baseline = {
       devShell.packages = [pkgs.time];
+      rust.tests.baseline-lock.inputs = [pkgs.cargo];
       rust.tests.baseline-perf = {
         inputs = [baseline.rust.toolchain];
         perf = true;

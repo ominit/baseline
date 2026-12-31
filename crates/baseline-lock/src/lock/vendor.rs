@@ -58,7 +58,7 @@ fn workspace_files(root: &Path, files: &mut HashMap<PathBuf, Value>) -> io::Resu
     let mut metadata: Value = serde_json::from_slice(&output)?;
     for package in metadata["packages"].as_array_mut().into_iter().flatten() {
         if let Some(path) = package["manifest_path"].as_str() {
-            files.insert(PathBuf::from(path), package.take());
+            files.insert(fs::canonicalize(path)?, package.take());
         }
     }
     Ok(())
@@ -91,11 +91,12 @@ fn bind_workspace(
             .and_then(toml::Value::as_bool)
             == Some(true)
         {
-            if !files.contains_key(&path) {
+            let canonical = path.canonicalize()?;
+            if !files.contains_key(&canonical) {
                 workspace_files(&root, files)?;
             }
             let file = files
-                .get(&path)
+                .get(&canonical)
                 .and_then(|pkg| pkg[field].as_str())
                 .ok_or_else(|| invalid(format!("no inherited {key} for {}", path.display())))?;
             package[key] = file.into();
