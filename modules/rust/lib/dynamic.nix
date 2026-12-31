@@ -2,13 +2,11 @@
   lib,
   pkgs,
   nixpkgs,
-  localPaths,
+  local,
   doctestScripts,
   hasDoctests,
   hasTests,
-  root,
   locked,
-  memberManifests,
   checkouts,
   plan,
   featurePlans,
@@ -52,12 +50,8 @@
     registrySourceFile = ./registry-source.nix;
   };
   instantiate = "nix-instantiate --extra-experimental-features ca-derivations --option allow-import-from-derivation false --eval --read-write-mode ${./instantiate.nix}";
-  paths = map (path: lib.removePrefix "./" (lib.path.removePrefix root (root + "/${path}"))) localPaths;
-  sources = lib.genAttrs paths (path: serialize (unitInputs.localSource path));
-  inherit (import ./member-source.nix {
-    inherit lib root locked;
-    localPaths = paths;
-  }) memberSources testSources scriptSources;
+  sources = lib.mapAttrs (path: _: serialize (unitInputs.localSource path)) local.packages;
+  inherit (import ./member-source.nix {inherit lib local locked;}) memberSources testSources scriptSources;
   drvFile = name: args: command:
     derivation (removeAttrs args ["nativeBuildInputs"]
       // {
@@ -134,13 +128,13 @@
     name = "${member}-${version}";
   in
     dynamic graphs.release name (generateDrv name graphs.release.inputs graphs.release.dependencies (memberSources member) {inherit member;});
-  members = lib.mapAttrs' member memberManifests;
+  members = lib.mapAttrs' member local.memberManifests;
   member = path: cargo: let
     pkg = cargo.package;
     inherit (pkg) name;
     version =
       if pkg.version.workspace or false
-      then (lib.importTOML (root + "/Cargo.toml")).workspace.package.version
+      then local.manifest.workspace.package.version
       else pkg.version or "0.0.0";
   in
     lib.nameValuePair name ({

@@ -3,10 +3,10 @@
 use std/assert
 use project.nu
 
-def members [] {
+def members [names: list<string>] {
     let cargo = cargo metadata --offline --format-version 1 | from json
     let expected = $cargo.packages | where id in $cargo.workspace_members | get name | sort
-    assert equal $expected [app helper]
+    assert equal $expected $names
     let checks = nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | from json
     assert equal ($checks | where $it =~ "^test-" | str replace "test-" "") $expected
     let packages = nix eval --json .#packages.x86_64-linux --apply builtins.attrNames | from json
@@ -71,14 +71,25 @@ fn check() { assert_eq!(value(), 7); }
 ' | save app/src/lib.rs
 
     project relock
-    members
+    members [app helper]
     cargo test --offline --target-dir ($tmp | path join target) -p app --features fast
     let checks = [.#helper .#checks.x86_64-linux.test-helper .#checks.x86_64-linux.test-app .#checks.x86_64-linux.clippy.dependencies]
     nix build --no-link ...$checks
     project enable-dynamic
     rm baseline.lock
-    members
+    members [app helper]
     nix build --no-link ...$checks
+
+    mkdir src
+    "" | save src/lib.rs
+    open Cargo.toml
+    | update workspace.members ["./app" "app"]
+    | insert package {name: "root", version: "0.1.0", edition: "2024"}
+    | save -f Cargo.toml
+    open helper/Cargo.toml | reject dev-dependencies | save -f helper/Cargo.toml
+    "pub fn value() -> u32 { 7 }" | save -f helper/src/lib.rs
+    project relock
+    members [app helper root]
 }
 
 def main [] {

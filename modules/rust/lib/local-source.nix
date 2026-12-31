@@ -3,6 +3,7 @@
   pkgs,
   root,
   workspaceManifest,
+  packages,
   memberFiles,
 }: dir: let
   toToml = import ./to-toml.nix {inherit lib;};
@@ -29,7 +30,7 @@ in
       ];
       manifest = toToml (workspaceManifest {
         members = [dir];
-        packages = [(lib.importTOML (root + "/${dir}/Cargo.toml"))];
+        packages = [packages.${dir}];
       });
       passAsFile = ["manifest"];
       preferLocalBuild = true;

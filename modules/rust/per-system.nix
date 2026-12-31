@@ -31,8 +31,8 @@
     else stdenv;
   inherit (config.baseline.devShell) stdenv;
 
-  manifest = lib.importTOML (root + "/Cargo.toml");
-  inherit (import ./lib/local-paths.nix {inherit lib root manifest locked;}) memberPaths localPaths;
+  local = import ./lib/local-paths.nix {inherit lib root locked;};
+  inherit (local) manifest memberPaths localPaths;
 
   lockedPlan = import ./lib/locked-plan.nix {
     inherit lib root cargoSources cargoConfig rustToolchain perf featureSets;
@@ -60,7 +60,7 @@
 
   workspaceManifest = import ./lib/workspace-manifest.nix {inherit lib manifest;};
   cargoSources = import ./lib/cargo-sources.nix {
-    inherit lib manifest root localPaths memberPaths workspaceManifest;
+    inherit lib root local workspaceManifest;
     inherit (pkgs) runCommand;
     denySettings = cfg.deny.settings;
   };
@@ -140,6 +140,7 @@
     inherit (stdenv) shell;
     localSource = import ./lib/local-source.nix {
       inherit lib pkgs root workspaceManifest;
+      inherit (local) packages;
       inherit (cargoSources) memberFiles;
     };
     templates = {
@@ -156,9 +157,9 @@
     if dynamic
     then
       import ./lib/dynamic.nix {
-        inherit lib pkgs root localPaths locked plan featurePlans unitInputs;
+        inherit lib pkgs local locked plan featurePlans unitInputs;
         inherit (inputs) nixpkgs;
-        inherit (cargoSources) memberManifests doctestScripts hasDoctests hasTests;
+        inherit (cargoSources) doctestScripts hasDoctests hasTests;
         inherit (git) checkouts;
       }
     else

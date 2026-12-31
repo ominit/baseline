@@ -2,16 +2,13 @@
   lib,
   runCommand,
   root,
-  manifest,
-  localPaths,
-  memberPaths,
+  local,
   workspaceManifest,
   denySettings,
 }: let
   toToml = import ./to-toml.nix {inherit lib;};
-  packages = lib.genAttrs localPaths (path: lib.importTOML (root + "/${path}/Cargo.toml"));
-  memberManifests = lib.getAttrs memberPaths packages;
-  otherPaths = lib.subtractLists memberPaths localPaths;
+  inherit (local) manifest packages memberManifests localPaths memberPaths;
+  otherPaths = builtins.attrNames (removeAttrs packages memberPaths);
 
   optional = lib.fileset.maybeMissing;
   toSource = files:
@@ -89,7 +86,7 @@
     removeAttrs cargo ["badges" "lints"]
     // lib.optionalAttrs (cargo ? package) {package = withoutDescription cargo.package;};
   workspace = workspaceManifest {
-    members = manifest.workspace.members;
+    members = manifest.workspace.members or [];
     packages = builtins.attrValues packages;
   };
   plannedWorkspace =
@@ -107,17 +104,16 @@
     else workspace;
 
   discover = import ./cargo-targets.nix {inherit lib root manifest;};
-  memberTargets = lib.mapAttrs discover memberManifests;
-  targets = path: memberTargets.${path} or (discover path packages.${path});
+  targets = lib.mapAttrs discover packages;
 
   planManifests =
     forPackages localPaths (path: {"Cargo.toml" = plannedManifest packages.${path};})
     // {"Cargo.toml" = plannedWorkspace;};
-  planTargets = forPackages localPaths (path: (targets path).files);
+  planTargets = forPackages localPaths (path: targets.${path}.files);
 
   libName = path: packages.${path}.lib.name or (lib.replaceStrings ["-"] ["_"] packages.${path}.package.name);
   hasBuildScript = path: (packages.${path}.package.build or (builtins.pathExists (root + "/${path}/build.rs"))) != false;
-  hasDoctests = path: (targets path).hasDoctests;
+  hasDoctests = path: targets.${path}.hasDoctests;
 
   # A library and a build script are enough for Cargo to build everything a member's targets depend on.
   stub = path: let
@@ -172,7 +168,7 @@
     ++ map optional (lib.concatMap licenses (lib.unique (["."] ++ localPaths)));
 in {
   inherit libName memberFiles memberManifests hasDoctests;
-  hasTests = path: (targets path).hasTests;
+  hasTests = path: targets.${path}.hasTests;
   doctestScripts =
     lib.optionals (lib.count hasDoctests memberPaths > 1)
     (map (path: packages.${path}.package.name) (builtins.filter hasBuildScript localPaths));
