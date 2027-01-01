@@ -38,6 +38,8 @@
       requiredSystemFeatures = ["recursive-nix"];
       nativeBuildInputs = [pkgs.nix.nix-cli pkgs.nushell baseline.rust.toolchain];
       sources = builtins.attrValues (removeAttrs inputs ["self"]);
+      # Recursive Nix can't add a path the host already mounts through sandbox-paths unless it is an input.
+      lockTools = pkgs.nix-prefetch-git;
       NIX_CONFIG = ''
         experimental-features = nix-command flakes recursive-nix ca-derivations dynamic-derivations
         allow-import-from-derivation = false
